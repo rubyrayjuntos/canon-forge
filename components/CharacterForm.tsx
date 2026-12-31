@@ -1,10 +1,11 @@
 
 import React from 'react';
 import { CharacterProfile } from '../types';
+import { applyUndergarmentField } from '../utils/undergarments.js';
 
 interface CharacterFormProps {
   profile: CharacterProfile;
-  setProfile: (profile: CharacterProfile) => void;
+  setProfile: React.Dispatch<React.SetStateAction<CharacterProfile>>;
   onRandomize: () => void;
   onGenerateLLM: () => void;
   onLoadPersonalStarter?: () => void;
@@ -21,20 +22,11 @@ const CharacterForm: React.FC<CharacterFormProps> = ({
 }) => {
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
-    if (name === 'undergarmentType') {
-      if (value === 'None') {
-        setProfile({ ...profile, undergarmentType: value, undergarmentFit: '', undergarmentStyle: '' });
-      } else {
-        setProfile({
-          ...profile,
-          undergarmentType: value,
-          undergarmentFit: profile.undergarmentFit || 'Standard',
-          undergarmentStyle: profile.undergarmentStyle || 'Neutral',
-        });
-      }
+    if (name === 'undergarmentType' || name === 'undergarmentFit' || name === 'undergarmentStyle') {
+      setProfile((prev) => applyUndergarmentField(prev, name, value));
       return;
     }
-    setProfile({ ...profile, [name]: value });
+    setProfile((prev) => ({ ...prev, [name]: value }));
   };
 
   const inputClass = "w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2 text-slate-100 focus:outline-none focus:border-indigo-500 transition-colors";
@@ -59,7 +51,7 @@ const CharacterForm: React.FC<CharacterFormProps> = ({
             {lockLine && <p className="text-xs text-slate-300 truncate">{lockLine}</p>}
           </div>
           <button
-            onClick={(e) => { e.preventDefault(); setProfile({ ...profile, canonHeadshotUrl: undefined }); }}
+            onClick={(e) => { e.preventDefault(); setProfile((prev) => ({ ...prev, canonHeadshotUrl: undefined })); }}
             className="text-[10px] text-slate-500 hover:text-red-400 transition-colors"
           >
             Unlock
@@ -186,10 +178,11 @@ const CharacterForm: React.FC<CharacterFormProps> = ({
           <div>
             <select
               name="undergarmentType"
-              value={profile.undergarmentType}
+              value={profile.undergarmentType || ''}
               onChange={handleChange}
               className={inputClass}
             >
+              <option value="">Select type</option>
               <option value="None">None (Life Drawing)</option>
               <option value="Minimal briefs">Minimal briefs</option>
               <option value="Boxer briefs">Boxer briefs</option>
@@ -203,7 +196,7 @@ const CharacterForm: React.FC<CharacterFormProps> = ({
           <div>
             <select
               name="undergarmentFit"
-              value={profile.undergarmentFit}
+              value={profile.undergarmentFit || ''}
               onChange={handleChange}
               className={`${inputClass} ${disabledClass}`}
               disabled={undergarmentDisabled}
@@ -220,7 +213,7 @@ const CharacterForm: React.FC<CharacterFormProps> = ({
           <div>
             <select
               name="undergarmentStyle"
-              value={profile.undergarmentStyle}
+              value={profile.undergarmentStyle || ''}
               onChange={handleChange}
               className={`${inputClass} ${disabledClass}`}
               disabled={undergarmentDisabled}

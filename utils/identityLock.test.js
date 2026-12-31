@@ -5,6 +5,7 @@ import {
   faceReferenceInstruction,
   HEADSHOT_NEGATIVE_CONSTRAINTS,
   HEADSHOT_SCENE,
+  isBodyStudyShot,
   isFaceEstablishingShot,
   isFigureStudyShot,
   pickAutoLockPatch,
@@ -143,7 +144,7 @@ describe('identity lock', () => {
         type: 'BODY_REVERSE',
         canonHeadshotUrl: 'https://face',
       }),
-      ['https://face']
+      []
     );
     assert.deepEqual(
       pickLockedShotReferences({
@@ -264,11 +265,12 @@ describe('identity lock', () => {
       },
       { shotType: 'BODY_REVERSE', hasFaceReference: false }
     );
-    assert.match(block, /Signature wardrobe/);
-    assert.match(block, /boxer-briefs/);
+    assert.doesNotMatch(block, /Signature wardrobe/);
+    assert.doesNotMatch(block, /boxer-briefs/);
     assert.doesNotMatch(block, /training kit/);
     assert.doesNotMatch(block, /compression shirt/);
     assert.doesNotMatch(block, /FACE REFERENCE IMAGE IS ATTACHED/);
+    assert.doesNotMatch(block, /Styling DNA:/);
   });
 
   it('omits signature wardrobe from figure-study identity blocks, including the default fallback', () => {
@@ -281,7 +283,7 @@ describe('identity lock', () => {
     );
     assert.doesNotMatch(withWardrobe, /Signature wardrobe/);
     assert.doesNotMatch(withWardrobe, /boxer-briefs/);
-    assert.match(withWardrobe, /Styling DNA:/);
+    assert.doesNotMatch(withWardrobe, /Styling DNA:/);
 
     const withDefaultWardrobe = buildCharacterIdentityBlock(
       { name: 'Rook Vale' },
@@ -301,10 +303,70 @@ describe('identity lock', () => {
     assert.match(wardrobeShot, /weathered dark jacket/);
   });
 
+  it('omits signature wardrobe from BODY_REVERSE identity blocks, including the default fallback', () => {
+    const withWardrobe = buildCharacterIdentityBlock(
+      {
+        name: 'Rook Vale',
+        wardrobe: 'open shirt, optional boxer-briefs',
+      },
+      { shotType: 'BODY_REVERSE', hasFaceReference: false }
+    );
+    assert.doesNotMatch(withWardrobe, /Signature wardrobe/);
+    assert.doesNotMatch(withWardrobe, /boxer-briefs/);
+    assert.doesNotMatch(withWardrobe, /Styling DNA:/);
+
+    const withDefaultWardrobe = buildCharacterIdentityBlock(
+      { name: 'Rook Vale' },
+      { shotType: 'BODY_REVERSE', hasFaceReference: false }
+    );
+    assert.doesNotMatch(withDefaultWardrobe, /Signature wardrobe/);
+    assert.doesNotMatch(withDefaultWardrobe, /weathered dark jacket/);
+    assert.doesNotMatch(withDefaultWardrobe, /charcoal tee/);
+    assert.doesNotMatch(withDefaultWardrobe, /utilitarian trousers/);
+    assert.doesNotMatch(withDefaultWardrobe, /worn boots/);
+
+    const wardrobeShot = buildCharacterIdentityBlock(
+      { name: 'Rook Vale' },
+      { shotType: 'WARDROBE', hasFaceReference: false }
+    );
+    assert.match(wardrobeShot, /Signature wardrobe/);
+    assert.match(wardrobeShot, /weathered dark jacket/);
+    assert.match(wardrobeShot, /Styling DNA:/);
+  });
+
+  it('omits Styling DNA from body-study identity blocks and keeps it on wardrobe shots', () => {
+    for (const shotType of ['BODY_REVERSE', 'BODY_NUDE_FRONT', 'BODY_NUDE_THREE_QUARTER', 'BODY_NUDE_PROFILE', 'BODY_NUDE_BACK']) {
+      const block = buildCharacterIdentityBlock(
+        {
+          name: 'Khalil Morrow',
+          aesthetic: 'neo-noir urban mystic clad in weathered leather and ritual tattoos beneath street grit.',
+        },
+        { shotType, hasFaceReference: false }
+      );
+      assert.doesNotMatch(block, /Styling DNA:/);
+      assert.doesNotMatch(block, /weathered leather/);
+    }
+
+    const wardrobeShot = buildCharacterIdentityBlock(
+      {
+        name: 'Khalil Morrow',
+        aesthetic: 'neo-noir urban mystic clad in weathered leather and ritual tattoos beneath street grit.',
+        wardrobe: 'leather jacket, tank top, jeans and boots',
+      },
+      { shotType: 'WARDROBE', hasFaceReference: false }
+    );
+    assert.match(wardrobeShot, /Styling DNA:/);
+    assert.match(wardrobeShot, /weathered leather/);
+    assert.match(wardrobeShot, /Signature wardrobe/);
+  });
+
   it('recognizes figure-study shot types without adding provider policy', () => {
     assert.equal(isFigureStudyShot('BODY_NUDE_FRONT'), true);
     assert.equal(isFigureStudyShot('BODY_REVERSE'), false);
     assert.equal(isFigureStudyShot('WARDROBE'), false);
+    assert.equal(isBodyStudyShot('BODY_REVERSE'), true);
+    assert.equal(isBodyStudyShot('BODY_NUDE_FRONT'), true);
+    assert.equal(isBodyStudyShot('WARDROBE'), false);
   });
 
   it('does not attach the canon headshot as a reference for figure-study shots', () => {
@@ -331,11 +393,26 @@ describe('identity lock', () => {
       }),
       ['https://face']
     );
+  });
+
+  it('does not attach the canon headshot as a reference for BODY_REVERSE on any provider', () => {
+    for (const provider of ['xai', 'gemini', 'local-sd', 'local-llm', 'venice', 'aws']) {
+      assert.deepEqual(
+        pickLockedShotReferences({
+          provider,
+          forgeType: 'CharacterForge',
+          type: 'BODY_REVERSE',
+          canonHeadshotUrl: 'https://face',
+        }),
+        []
+      );
+    }
+
     assert.deepEqual(
       pickLockedShotReferences({
         provider: 'gemini',
         forgeType: 'CharacterForge',
-        type: 'BODY_REVERSE',
+        type: 'WARDROBE',
         canonHeadshotUrl: 'https://face',
       }),
       ['https://face']
