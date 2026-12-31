@@ -50,7 +50,8 @@ import {
 } from './utils/storage';
 import { useClipboard } from './hooks/useClipboard';
 import CanonHeadshotDialog from './components/CanonHeadshotDialog';
-import AwsAuthDialog from './components/AwsAuthDialog';
+import SettingsPanel from './components/SettingsPanel';
+import { apiFetch } from './utils/api';
 
 // --- Helper Functions ---
 const generateId = (): string => Math.random().toString(36).substring(2, 15);
@@ -641,11 +642,24 @@ const App: React.FC = () => {
     emotionTone: 'quiet resolve and focused anticipation',
     landmarkLock: 'Preserve established set landmarks and spacing from SetForge.',
   });
-  const [awsCredentials, setAwsCredentials] = useState<{ accessKeyId: string; secretAccessKey: string; sessionToken?: string; region: string } | null>(() => {
-    const saved = localStorage.getItem('canon_aws_auth');
-    return saved ? JSON.parse(saved) : null;
+  const [awsConfigured, setAwsConfigured] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [legacyAwsCreds, setLegacyAwsCreds] = useState<{ accessKeyId: string; secretAccessKey: string; sessionToken?: string; region?: string } | null>(() => {
+    try {
+      const saved = localStorage.getItem('canon_aws_auth');
+      if (!saved) return null;
+      const parsed = JSON.parse(saved) as { accessKeyId?: string; secretAccessKey?: string; sessionToken?: string; region?: string };
+      if (!parsed?.accessKeyId || !parsed?.secretAccessKey) return null;
+      return {
+        accessKeyId: parsed.accessKeyId,
+        secretAccessKey: parsed.secretAccessKey,
+        sessionToken: parsed.sessionToken,
+        region: parsed.region,
+      };
+    } catch {
+      return null;
+    }
   });
-  const [isAwsDialogOpen, setIsAwsDialogOpen] = useState(false);
 
   const [charRefs, setCharRefs] = useState<ReferenceImage[]>([]);
   const [setRefs, setSetRefs] = useState<ReferenceImage[]>([]);
@@ -664,11 +678,11 @@ const App: React.FC = () => {
   const [ollamaAvailable, setOllamaAvailable] = useState(false);
   const [providerHealth, setProviderHealth] = useState<Record<string, { configured?: boolean; available?: boolean; note?: string }>>({});
 
-  const fetchModels = useCallback((creds?: { accessKeyId: string; secretAccessKey: string; sessionToken?: string; region: string } | null) => {
-    fetch('/api/models', {
+  const fetchModels = useCallback(() => {
+    apiFetch('/api/models', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ awsCredentials: creds }),
+      body: JSON.stringify({}),
     })
       .then(r => r.json())
       .then(data => {
@@ -678,8 +692,8 @@ const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    fetchModels(awsCredentials);
-  }, [awsCredentials, fetchModels]);
+    fetchModels();
+  }, [fetchModels, awsConfigured]);
 
   // Handle auto-model selection when list changes or provider changes
   useEffect(() => {
@@ -699,19 +713,20 @@ const App: React.FC = () => {
   }, [availableModels.aws, availableModels.xai, providerConfig.model, providerConfig.provider]);
 
   useEffect(() => {
-    if (providerConfig.provider === 'aws' && !awsCredentials) {
-      setIsAwsDialogOpen(true);
+    if (providerConfig.provider === 'aws' && !awsConfigured) {
+      setIsSettingsOpen(true);
     }
-  }, [providerConfig.provider, awsCredentials]);
+  }, [providerConfig.provider, awsConfigured]);
 
   useEffect(() => {
     const checkHealth = () => {
-      fetch('/api/health')
+      apiFetch('/api/health')
         .then((r) => r.json())
         .then((data) => {
           setProviderHealth(data.providers || {});
           setLocalSdAvailable(Boolean(data.providers?.['local-sd']?.available));
           setOllamaAvailable(Boolean(data.providers?.['local-llm']?.available));
+          setAwsConfigured(Boolean(data.providers?.aws?.configured));
         })
         .catch(() => {});
     };
@@ -845,8 +860,8 @@ const App: React.FC = () => {
       return Promise.resolve({ success: false });
     }
 
-    if (providerConfig.provider === 'aws' && !awsCredentials) {
-      setIsAwsDialogOpen(true);
+    if (providerConfig.provider === 'aws' && !awsConfigured) {
+      setIsSettingsOpen(true);
       return Promise.resolve({ success: false });
     }
 
@@ -951,10 +966,10 @@ const App: React.FC = () => {
         };
         const result =
           forgeType === 'CharacterForge'
-            ? await generateGeminiCharacterImage(liveChar, type as ReferenceType, awsCredentials)
+            ? await generateGeminiCharacterImage(liveChar, type as ReferenceType)
             : forgeType === 'SetForge'
-              ? await generateGeminiSetImage(liveSet, type as SetReferenceType, awsCredentials)
-              : await generateGeminiCompositeImage(liveChar, liveSet, compConfig, awsCredentials);
+              ? await generateGeminiSetImage(liveSet, type as SetReferenceType)
+              : await generateGeminiCompositeImage(liveChar, liveSet, compConfig);
 
         updateRef({
           url: result.url,
@@ -990,12 +1005,12 @@ const App: React.FC = () => {
         const message = caughtMessage(e, 'An unknown error occurred');
         if (message === 'AUTH_REQUIRED') {
           if (providerConfig.provider === 'aws') {
-            setIsAwsDialogOpen(true);
+            setIsSettingsOpen(true);
           } else {
             const authHints: Record<string, string> = {
-              xai: 'xAI key missing or invalid. Set XAI_API_KEY in .env.',
-              venice: 'Venice key invalid. Update VENICE_API_KEY — the API reloads .env automatically.',
-              gemini: 'Gemini key missing or invalid. Set GEMINI_API_KEY in .env.',
+              xai: 'xAI key missing or invalid. Set it in Settings or XAI_API_KEY in .env.',
+              venice: 'Venice key invalid. Update it in Settings or VENICE_API_KEY — the API reloads .env automatically.',
+              gemini: 'Gemini key missing or invalid. Set it in Settings or GEMINI_API_KEY in .env.',
               'local-llm': 'Local LLM is offline. Start Ollama / A1111.',
             };
             setToastState({
@@ -1015,7 +1030,7 @@ const App: React.FC = () => {
       }
       })();
     });
-  }, [awsCredentials, charProfile, compConfig, providerConfig, setProfile]);
+  }, [awsConfigured, charProfile, compConfig, providerConfig, setProfile]);
 
   const handleGen = (type: string, forgeType: AppTab) => {
     void enqueueGeneration(type, forgeType);
@@ -1241,7 +1256,7 @@ const App: React.FC = () => {
   };
 
   const requestGeneratedText = useCallback(async (prompt: string) => {
-    const res = await fetch('/api/generate-text', {
+    const res = await apiFetch('/api/generate-text', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1558,6 +1573,39 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
       {toastState.visible && (
         <Toast message={toastState.message} type={toastState.type} onClose={hideToast} />
       )}
+      {legacyAwsCreds && (
+        <div className="bg-amber-500/10 border-b border-amber-500/20 px-4 py-3 text-xs text-amber-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <span>AWS credentials were found in this browser. Move them to the server so they are no longer stored in localStorage.</span>
+          <button
+            onClick={() => {
+              void (async () => {
+                try {
+                  const response = await apiFetch('/api/settings/keys/aws', {
+                    method: 'PUT',
+                    body: JSON.stringify({
+                      accessKeyId: legacyAwsCreds.accessKeyId,
+                      secretAccessKey: legacyAwsCreds.secretAccessKey,
+                      sessionToken: legacyAwsCreds.sessionToken,
+                      region: legacyAwsCreds.region || 'us-east-1',
+                    }),
+                  });
+                  if (!response.ok) throw new Error('MOVE_FAILED');
+                  localStorage.removeItem('canon_aws_auth');
+                  setLegacyAwsCreds(null);
+                  setAwsConfigured(true);
+                  fetchModels();
+                  setToastState({ message: 'AWS credentials moved to the server.', type: 'success', visible: true });
+                } catch {
+                  setToastState({ message: 'Could not move AWS credentials to the server.', type: 'error', visible: true });
+                }
+              })();
+            }}
+            className="bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 px-3 py-1.5 rounded-lg uppercase tracking-widest text-[10px] font-bold"
+          >
+            Move to server
+          </button>
+        </div>
+      )}
       <header className="bg-slate-950/80 backdrop-blur border-b border-slate-800 p-4 sticky top-0 z-50">
         <div className="max-w-7xl mx-auto flex flex-col gap-4">
           <div className="flex flex-col md:flex-row justify-between items-center gap-3">
@@ -1625,6 +1673,12 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
                   </span>
                 )}
               </div>
+              <button
+                onClick={() => setIsSettingsOpen(true)}
+                className="text-xs bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-slate-700 transition-colors"
+              >
+                Settings
+              </button>
               <button
                 onClick={() => save(activeTab === 'SetForge' ? 'set' : 'char')}
                 className="text-xs bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-slate-700 transition-colors"
@@ -1778,7 +1832,6 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
             isOpen={isCanonDialogOpen}
             profile={charProfile}
             providerConfig={providerConfig}
-            awsCredentials={awsCredentials}
             onApprove={(url) => {
               canonFaceUrlRef.current = url;
               setCharProfile({ ...charProfile, canonHeadshotUrl: url });
@@ -2256,17 +2309,21 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
               seedStills={sceneSeedStills}
               onConsumeSeedStills={clearSceneSeedStills}
               canonReady={canonProgress.hasComposite}
-              awsCredentials={awsCredentials}
             />
           </div>
         )}
-        <AwsAuthDialog
-          isOpen={isAwsDialogOpen}
-          onClose={() => setIsAwsDialogOpen(false)}
-          onSave={(creds) => {
-            setAwsCredentials(creds);
-            localStorage.setItem('canon_aws_auth', JSON.stringify(creds));
-            setToastState({ message: 'AWS session initiated locally.', type: 'success', visible: true });
+        <SettingsPanel
+          isOpen={isSettingsOpen}
+          onClose={() => setIsSettingsOpen(false)}
+          onChanged={() => {
+            fetchModels();
+            apiFetch('/api/health')
+              .then((r) => r.json())
+              .then((data) => {
+                setProviderHealth(data.providers || {});
+                setAwsConfigured(Boolean(data.providers?.aws?.configured));
+              })
+              .catch(() => {});
           }}
         />
       </main>

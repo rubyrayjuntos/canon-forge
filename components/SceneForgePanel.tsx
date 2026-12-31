@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { CharacterProfile, SetProfile, Keyframe, KeyframeScene, SceneSeedStill } from '../types';
-import { AwsCredentials, ProviderConfig } from '../services/geminiService';
+import { ProviderConfig } from '../services/geminiService';
+import { apiFetch } from '../utils/api';
 import { buildKeyframePrompt, generateKeyframeSequence, computeFrameCount, keyframeLockPayload } from '../services/keyframeService';
 import FlipbookPlayer from './FlipbookPlayer';
 
@@ -13,7 +14,6 @@ interface SceneForgePanelProps {
   seedStills?: SceneSeedStill[];
   onConsumeSeedStills?: () => void;
   canonReady?: boolean;
-  awsCredentials?: AwsCredentials | null;
 }
 
 const generateId = () => Math.random().toString(36).substring(2, 15);
@@ -27,7 +27,6 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
   seedStills = [],
   onConsumeSeedStills,
   canonReady = false,
-  awsCredentials = null,
 }) => {
   const allChars = useMemo(
     () => [charProfile, ...savedChars.filter((c) => c.id !== charProfile.id)],
@@ -146,7 +145,7 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
     const frameCount = activeScene.frames.length;
     const timestampSeconds = frameIndex * interval;
     const beat = activeScene.manualBeats[frameIndex] ?? '';
-    const lock = keyframeLockPayload(char, set, providerConfig, char.canonHeadshotUrl, awsCredentials);
+    const lock = keyframeLockPayload(char, set, providerConfig, char.canonHeadshotUrl);
     const prompt = buildKeyframePrompt(
       char,
       set,
@@ -162,7 +161,7 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
     handleFrameUpdate(frameIndex, { status: 'generating', url: '', promptUsed: prompt });
 
     try {
-      const res = await fetch('/api/generate', {
+      const res = await apiFetch('/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -174,7 +173,6 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
           referenceImage: lock.referenceImage,
           referenceImages: lock.referenceImages,
           useInitImage: lock.useInitImage,
-          awsCredentials: lock.awsCredentials,
         }),
       });
       const data = await res.json();
@@ -186,7 +184,7 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
     } catch {
       handleFrameUpdate(frameIndex, { status: 'error' });
     }
-  }, [activeScene, allChars, allSets, providerConfig, handleFrameUpdate, awsCredentials]);
+  }, [activeScene, allChars, allSets, providerConfig, handleFrameUpdate]);
 
   const handleForge = async () => {
     const char = allChars.find((c) => c.id === selectedCharId) ?? charProfile;
@@ -230,7 +228,7 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
     setActiveScene(newScene);
     setIsForging(true);
     try {
-      await generateKeyframeSequence(char, set, newScene, providerConfig, char.canonHeadshotUrl, handleFrameUpdate, awsCredentials);
+      await generateKeyframeSequence(char, set, newScene, providerConfig, char.canonHeadshotUrl, handleFrameUpdate);
     } finally {
       setIsForging(false);
     }

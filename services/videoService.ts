@@ -1,5 +1,6 @@
 import { CharacterProfile, SetProfile, CompositeConfig } from '../types';
 import { AESTHETIC_PROMPT_CORE } from '../constants';
+import { apiFetch } from '../utils/api';
 
 interface VideoResult {
   url: string;
@@ -7,7 +8,7 @@ interface VideoResult {
 }
 
 async function callVideoGenerate(prompt: string): Promise<VideoResult> {
-  const response = await fetch('/api/generate-video', {
+  const response = await apiFetch('/api/generate-video', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ prompt }),
