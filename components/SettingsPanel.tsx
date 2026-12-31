@@ -14,6 +14,7 @@ export interface KeyStatuses {
   xai: ProviderKeyStatus;
   gemini: ProviderKeyStatus;
   venice: ProviderKeyStatus;
+  meta: ProviderKeyStatus;
   aws: ProviderKeyStatus;
 }
 
@@ -31,7 +32,7 @@ const STATUS_LABEL: Record<KeyStatus, string> = {
 
 const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, onChanged }) => {
   const [statuses, setStatuses] = useState<KeyStatuses | null>(null);
-  const [drafts, setDrafts] = useState({ xai: '', gemini: '', venice: '' });
+  const [drafts, setDrafts] = useState({ xai: '', gemini: '', venice: '', meta: '' });
   const [awsDraft, setAwsDraft] = useState({
     accessKeyId: '',
     secretAccessKey: '',
@@ -59,7 +60,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, onChange
 
   if (!isOpen) return null;
 
-  const saveProvider = async (provider: 'xai' | 'gemini' | 'venice') => {
+  const saveProvider = async (provider: 'xai' | 'gemini' | 'venice' | 'meta') => {
     const key = drafts[provider].trim();
     if (!key) return;
     setBusy(true);
@@ -107,7 +108,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, onChange
     }
   };
 
-  const removeProvider = async (provider: 'xai' | 'gemini' | 'venice' | 'aws') => {
+  const removeProvider = async (provider: 'xai' | 'gemini' | 'venice' | 'meta' | 'aws') => {
     setBusy(true);
     setError('');
     try {
@@ -123,7 +124,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, onChange
     }
   };
 
-  const renderSimple = (provider: 'xai' | 'gemini' | 'venice', label: string) => {
+  const renderSimple = (provider: 'xai' | 'gemini' | 'venice' | 'meta', label: string) => {
     const status = statuses?.[provider];
     return (
       <div className="border border-slate-800 rounded-xl p-4 space-y-3">
@@ -182,6 +183,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ isOpen, onClose, onChange
           {renderSimple('xai', 'xAI')}
           {renderSimple('gemini', 'Gemini')}
           {renderSimple('venice', 'Venice')}
+          {renderSimple('meta', 'Meta / Muse')}
           <div className="border border-slate-800 rounded-xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-3">
               <h3 className="text-sm font-bold text-white">AWS Bedrock</h3>

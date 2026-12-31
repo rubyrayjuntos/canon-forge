@@ -29,6 +29,8 @@ describe('key storage', () => {
     delete process.env.XAI_API_KEY;
     delete process.env.GEMINI_API_KEY;
     delete process.env.VENICE_API_KEY;
+    delete process.env.META_API_KEY;
+    delete process.env.MODEL_API_KEY;
     delete process.env.AWS_ACCESS_KEY_ID;
     delete process.env.AWS_SECRET_ACCESS_KEY;
     delete process.env.AWS_SESSION_TOKEN;
@@ -90,5 +92,20 @@ describe('key storage', () => {
     assert.equal(serialized.includes('aws-secret-value-zzzz'), false);
     assert.equal(serialized.includes('session-token-value'), false);
     assert.equal(serialized.includes('AKIAEXAMPLEKEY99'), false);
+  });
+
+  it('stores a Meta/Muse key and falls back to META_API_KEY', () => {
+    process.env.META_API_KEY = 'env-meta-key-3333';
+    assert.equal(resolveProviderKey('meta'), 'env-meta-key-3333');
+    assert.equal(getKeyStatuses().meta.status, 'env');
+
+    setProviderKey('meta', 'app-meta-key-4444');
+    assert.equal(resolveProviderKey('meta'), 'app-meta-key-4444');
+    assert.equal(getKeyStatuses().meta.status, 'app');
+    assert.equal(getKeyStatuses().meta.last4, '4444');
+    assert.equal(JSON.stringify(getKeyStatuses().meta).includes('app-meta-key-4444'), false);
+
+    removeProviderKey('meta');
+    assert.equal(resolveProviderKey('meta'), 'env-meta-key-3333');
   });
 });

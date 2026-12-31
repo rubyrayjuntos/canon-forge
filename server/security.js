@@ -12,6 +12,7 @@ const DEFAULT_ALLOWLIST = [
   'googleapis.com',
   'googleusercontent.com',
   'gstatic.com',
+  'meta.ai',
 ];
 
 export function isLoopbackHost(host) {
@@ -212,6 +213,22 @@ export function videoRateLimiter() {
     windowMs: envInt('RATE_LIMIT_WINDOW_MS', 60_000),
     max: envInt('RATE_LIMIT_VIDEO_MAX', 6),
     keyPrefix: 'video',
+  });
+}
+
+export function museVideoRateLimiter() {
+  return createRateLimiter({
+    windowMs: envInt('RATE_LIMIT_WINDOW_MS', 60_000),
+    max: envInt('RATE_LIMIT_MUSE_VIDEO_MAX', 6),
+    keyPrefix: 'muse-video',
+  });
+}
+
+export function canonPackRateLimiter() {
+  return createRateLimiter({
+    windowMs: envInt('RATE_LIMIT_WINDOW_MS', 60_000),
+    max: envInt('RATE_LIMIT_CANON_PACK_MAX', 20),
+    keyPrefix: 'canon-pack',
   });
 }
 
