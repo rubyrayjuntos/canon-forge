@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { CharacterProfile } from '../types';
-import { ProviderConfig } from '../services/geminiService';
+import { AwsCredentials, ProviderConfig } from '../services/geminiService';
 import { AESTHETIC_PROMPT_CORE } from '../constants';
 import { buildCharacterIdentityBlock, HEADSHOT_SCENE, HEADSHOT_NEGATIVE_CONSTRAINTS } from '../utils/identityLock.js';
 
@@ -8,6 +8,7 @@ interface CanonHeadshotDialogProps {
   isOpen: boolean;
   profile: CharacterProfile;
   providerConfig: ProviderConfig;
+  awsCredentials?: AwsCredentials | null;
   onApprove: (canonUrl: string) => void;
   onGenerateFromDescription: () => void;
   onClose: () => void;
@@ -48,7 +49,7 @@ async function downscaleImage(file: File): Promise<{ b64: string; mimeType: stri
 }
 
 const CanonHeadshotDialog: React.FC<CanonHeadshotDialogProps> = ({
-  isOpen, profile, providerConfig, onApprove, onGenerateFromDescription, onClose,
+  isOpen, profile, providerConfig, awsCredentials = null, onApprove, onGenerateFromDescription, onClose,
 }) => {
   const [state, setState] = useState<DialogState>('upload');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -98,15 +99,20 @@ const CanonHeadshotDialog: React.FC<CanonHeadshotDialogProps> = ({
     try {
       const { b64, mimeType } = await downscaleImage(selectedFile);
       const prompt = buildCanonPrompt(profile);
+      const photoRef = `data:${mimeType};base64,${b64}`;
+      const attachPhoto = providerConfig.provider !== 'venice';
       const body: Record<string, unknown> = {
         prompt,
         seed: profile.seed,
         aspectRatio: '1:1',
         provider: providerConfig.provider === 'local-llm' ? 'local-sd' : providerConfig.provider,
         model: providerConfig.model,
+        awsCredentials: awsCredentials || undefined,
       };
-      if (providerConfig.provider !== 'venice') {
-        body.referenceImage = `data:${mimeType};base64,${b64}`;
+      if (attachPhoto) {
+        body.referenceImage = photoRef;
+        body.referenceImages = [photoRef];
+        body.useInitImage = providerConfig.provider === 'xai' || providerConfig.provider === 'local-llm';
       }
       const res = await fetch('/api/generate', {
         method: 'POST',

@@ -56,6 +56,50 @@ describe('xAI image API helpers', () => {
     );
   });
 
+  it('builds a multi-image edit body for face plus set still', () => {
+    assert.deepEqual(
+      buildXaiImageBody({
+        model: 'grok-imagine-image',
+        prompt: 'place <IMAGE_0> in <IMAGE_1>',
+        aspectRatio: '16:9',
+        referenceImages: ['https://face', 'https://wide'],
+      }),
+      {
+        model: 'grok-imagine-image',
+        prompt: 'place <IMAGE_0> in <IMAGE_1>',
+        aspect_ratio: '16:9',
+        resolution: '2k',
+        images: [
+          { url: 'https://face', type: 'image_url' },
+          { url: 'https://wide', type: 'image_url' },
+        ],
+      }
+    );
+  });
+
+  it('dedupes references and caps grok-imagine-image at five images', () => {
+    const body = buildXaiImageBody({
+      model: 'grok-imagine-image',
+      prompt: 'lock identity',
+      aspectRatio: '1:1',
+      referenceImage: 'https://face',
+      referenceImages: [
+        'https://face',
+        'https://wide',
+        'https://a',
+        'https://b',
+        'https://c',
+        'https://d',
+      ],
+    });
+    assert.equal(body.images.length, 5);
+    assert.deepEqual(
+      body.images.map((item) => item.url),
+      ['https://face', 'https://wide', 'https://a', 'https://b', 'https://c']
+    );
+    assert.equal(body.image, undefined);
+  });
+
   it('returns a hosted URL when present', () => {
     assert.equal(
       normalizeXaiImageUrl({ data: [{ url: 'https://cdn.x.ai/img.png' }] }),

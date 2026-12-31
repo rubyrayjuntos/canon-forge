@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { CharacterProfile, SetProfile, Keyframe, KeyframeScene, SceneSeedStill } from '../types';
-import { ProviderConfig } from '../services/geminiService';
-import { buildKeyframePrompt, generateKeyframeSequence, computeFrameCount } from '../services/keyframeService';
+import { AwsCredentials, ProviderConfig } from '../services/geminiService';
+import { buildKeyframePrompt, generateKeyframeSequence, computeFrameCount, keyframeLockPayload } from '../services/keyframeService';
 import FlipbookPlayer from './FlipbookPlayer';
 
 interface SceneForgePanelProps {
@@ -13,6 +13,7 @@ interface SceneForgePanelProps {
   seedStills?: SceneSeedStill[];
   onConsumeSeedStills?: () => void;
   canonReady?: boolean;
+  awsCredentials?: AwsCredentials | null;
 }
 
 const generateId = () => Math.random().toString(36).substring(2, 15);
@@ -26,6 +27,7 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
   seedStills = [],
   onConsumeSeedStills,
   canonReady = false,
+  awsCredentials = null,
 }) => {
   const allChars = useMemo(
     () => [charProfile, ...savedChars.filter((c) => c.id !== charProfile.id)],
@@ -122,7 +124,7 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
     setActiveScene(seededScene);
     setSceneHistory((prev) => [seededScene, ...prev.filter((s) => s.id !== seededScene.id)]);
     onConsumeSeedStills?.();
-  }, [seedStills, charProfile, setProfile]);
+  }, [seedStills, charProfile, setProfile, onConsumeSeedStills, sceneAction]);
 
   const handleFrameUpdate = useCallback((frameIndex: number, update: Partial<Keyframe>) => {
     setActiveScene((prev) => {
@@ -144,7 +146,18 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
     const frameCount = activeScene.frames.length;
     const timestampSeconds = frameIndex * interval;
     const beat = activeScene.manualBeats[frameIndex] ?? '';
-    const prompt = buildKeyframePrompt(char, set, activeScene.sceneAction, frameIndex, frameCount, timestampSeconds, beat, char.wardrobe);
+    const lock = keyframeLockPayload(char, set, providerConfig, char.canonHeadshotUrl, awsCredentials);
+    const prompt = buildKeyframePrompt(
+      char,
+      set,
+      activeScene.sceneAction,
+      frameIndex,
+      frameCount,
+      timestampSeconds,
+      beat,
+      char.wardrobe,
+      { referenceImages: lock.referenceImages, provider: providerConfig.provider }
+    );
 
     handleFrameUpdate(frameIndex, { status: 'generating', url: '', promptUsed: prompt });
 
@@ -156,10 +169,12 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
           prompt,
           seed: char.seed,
           aspectRatio: '16:9',
-          provider: providerConfig.provider === 'local-llm' ? 'local-sd' : providerConfig.provider,
-          model: providerConfig.model,
-          referenceImage: providerConfig.provider === 'gemini' ? char.canonHeadshotUrl : undefined,
-          useInitImage: false,
+          provider: lock.provider,
+          model: lock.model,
+          referenceImage: lock.referenceImage,
+          referenceImages: lock.referenceImages,
+          useInitImage: lock.useInitImage,
+          awsCredentials: lock.awsCredentials,
         }),
       });
       const data = await res.json();
@@ -171,7 +186,7 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
     } catch {
       handleFrameUpdate(frameIndex, { status: 'error' });
     }
-  }, [activeScene, allChars, allSets, providerConfig, handleFrameUpdate]);
+  }, [activeScene, allChars, allSets, providerConfig, handleFrameUpdate, awsCredentials]);
 
   const handleForge = async () => {
     const char = allChars.find((c) => c.id === selectedCharId) ?? charProfile;
@@ -215,7 +230,7 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
     setActiveScene(newScene);
     setIsForging(true);
     try {
-      await generateKeyframeSequence(char, set, newScene, providerConfig, char.canonHeadshotUrl, handleFrameUpdate);
+      await generateKeyframeSequence(char, set, newScene, providerConfig, char.canonHeadshotUrl, handleFrameUpdate, awsCredentials);
     } finally {
       setIsForging(false);
     }

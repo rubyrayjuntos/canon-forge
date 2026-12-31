@@ -17,7 +17,7 @@ const Toast: React.FC<ToastProps> = ({ message, type, onClose }) => {
   React.useEffect(() => {
     const timer = setTimeout(onClose, type === 'error' ? 8000 : 4000);
     return () => clearTimeout(timer);
-  }, [onClose]);
+  }, [onClose, type]);
 
   return (
     <div className={`fixed bottom-4 right-4 ${bgColor} text-white px-6 py-4 rounded-lg shadow-lg flex items-center gap-3 animate-in slide-in-from-bottom-2 z-50`}>
