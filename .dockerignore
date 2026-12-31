@@ -6,6 +6,8 @@ dist-ssr
 .env
 .env.*
 !.env.example
+data
+.canon-forge-key
 *.local
 npm-debug.log*
 .DS_Store

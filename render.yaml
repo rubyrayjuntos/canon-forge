@@ -7,6 +7,14 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATA_DIR
+        value: ./data
+      - key: CANON_FORGE_PASSWORD
+        sync: false
+      - key: CANON_FORGE_SECRET
+        sync: false
       - key: GEMINI_API_KEY
         sync: false
     autoDeploy: true

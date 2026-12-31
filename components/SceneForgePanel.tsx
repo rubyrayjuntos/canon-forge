@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { CharacterProfile, SetProfile, Keyframe, KeyframeScene, SceneSeedStill } from '../types';
-import { AwsCredentials, ProviderConfig } from '../services/geminiService';
+import { CharacterProfile, ReferenceImage, SetProfile, Keyframe, KeyframeScene, SceneSeedStill } from '../types';
+import { ProviderConfig } from '../services/geminiService';
+import { apiFetch } from '../utils/api';
 import { buildKeyframePrompt, generateKeyframeSequence, computeFrameCount, keyframeLockPayload } from '../services/keyframeService';
 import FlipbookPlayer from './FlipbookPlayer';
+import { assembleCanonPack, formatProviderPrompt } from '../services/canonPack.js';
+import { generateMuseCompositeVideo } from '../services/videoService';
 
 interface SceneForgePanelProps {
   charProfile: CharacterProfile;
@@ -13,7 +16,19 @@ interface SceneForgePanelProps {
   seedStills?: SceneSeedStill[];
   onConsumeSeedStills?: () => void;
   canonReady?: boolean;
-  awsCredentials?: AwsCredentials | null;
+  charRefs?: ReferenceImage[];
+  setRefs?: ReferenceImage[];
+  composites?: ReferenceImage[];
+  onOpenCanonPack?: () => void;
+  museVideoDuration?: number;
+  museVideoRatio?: string;
+  museMotionDirection?: string;
+  onMuseVideoDuration?: (value: number) => void;
+  onMuseVideoRatio?: (value: string) => void;
+  onMuseMotionDirection?: (value: string) => void;
+  onGenerateMuseVideo?: () => void;
+  isMuseVideoGenerating?: boolean;
+  onMuseClip?: (clip: { url: string; prompt: string; characterName: string; setName: string }) => void;
 }
 
 const generateId = () => Math.random().toString(36).substring(2, 15);
@@ -27,7 +42,18 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
   seedStills = [],
   onConsumeSeedStills,
   canonReady = false,
-  awsCredentials = null,
+  charRefs = [],
+  setRefs = [],
+  composites = [],
+  onOpenCanonPack,
+  museVideoDuration = 8,
+  museVideoRatio = '9:16',
+  museMotionDirection = '',
+  onMuseVideoDuration,
+  onMuseVideoRatio,
+  onMuseMotionDirection,
+  isMuseVideoGenerating = false,
+  onMuseClip,
 }) => {
   const allChars = useMemo(
     () => [charProfile, ...savedChars.filter((c) => c.id !== charProfile.id)],
@@ -47,6 +73,7 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
   const [manualBeats, setManualBeats] = useState<string[]>([]);
   const [isForging, setIsForging] = useState(false);
   const [gateError, setGateError] = useState('');
+  const [sceneMuseBusy, setSceneMuseBusy] = useState(false);
 
   const [activeScene, setActiveScene] = useState<KeyframeScene | null>(null);
   const [sceneHistory, setSceneHistory] = useState<KeyframeScene[]>([]);
@@ -146,7 +173,7 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
     const frameCount = activeScene.frames.length;
     const timestampSeconds = frameIndex * interval;
     const beat = activeScene.manualBeats[frameIndex] ?? '';
-    const lock = keyframeLockPayload(char, set, providerConfig, char.canonHeadshotUrl, awsCredentials);
+    const lock = keyframeLockPayload(char, set, providerConfig, char.canonHeadshotUrl);
     const prompt = buildKeyframePrompt(
       char,
       set,
@@ -162,7 +189,7 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
     handleFrameUpdate(frameIndex, { status: 'generating', url: '', promptUsed: prompt });
 
     try {
-      const res = await fetch('/api/generate', {
+      const res = await apiFetch('/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -174,7 +201,6 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
           referenceImage: lock.referenceImage,
           referenceImages: lock.referenceImages,
           useInitImage: lock.useInitImage,
-          awsCredentials: lock.awsCredentials,
         }),
       });
       const data = await res.json();
@@ -186,7 +212,7 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
     } catch {
       handleFrameUpdate(frameIndex, { status: 'error' });
     }
-  }, [activeScene, allChars, allSets, providerConfig, handleFrameUpdate, awsCredentials]);
+  }, [activeScene, allChars, allSets, providerConfig, handleFrameUpdate]);
 
   const handleForge = async () => {
     const char = allChars.find((c) => c.id === selectedCharId) ?? charProfile;
@@ -230,7 +256,7 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
     setActiveScene(newScene);
     setIsForging(true);
     try {
-      await generateKeyframeSequence(char, set, newScene, providerConfig, char.canonHeadshotUrl, handleFrameUpdate, awsCredentials);
+      await generateKeyframeSequence(char, set, newScene, providerConfig, char.canonHeadshotUrl, handleFrameUpdate);
     } finally {
       setIsForging(false);
     }
@@ -358,6 +384,92 @@ const SceneForgePanel: React.FC<SceneForgePanelProps> = ({
           <i className={`fas ${isForging ? 'fa-circle-notch fa-spin' : 'fa-film'}`}></i>
           {isForging ? 'Forging Scene...' : `⚡ Forge Keyframes (${frameCount} frames)`}
         </button>
+        {onOpenCanonPack && (
+          <button
+            type="button"
+            onClick={onOpenCanonPack}
+            className="w-full text-xs text-indigo-300 hover:text-indigo-200 py-2 border border-slate-800 rounded-xl"
+          >
+            Canon Pack
+          </button>
+        )}
+        <div className="space-y-2 border border-slate-800 rounded-xl p-3">
+          <p className="text-[10px] uppercase tracking-widest text-slate-500">Muse Video 2</p>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="text-[10px] text-slate-500">
+              Duration (s)
+              <input
+                type="number"
+                min={4}
+                max={30}
+                value={museVideoDuration}
+                onChange={(e) => onMuseVideoDuration?.(Math.max(4, Math.min(30, Number(e.target.value) || 8)))}
+                className="mt-1 w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs text-white"
+              />
+            </label>
+            <label className="text-[10px] text-slate-500">
+              Aspect
+              <select
+                value={museVideoRatio}
+                onChange={(e) => onMuseVideoRatio?.(e.target.value)}
+                className="mt-1 w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs text-white"
+              >
+                <option value="9:16">9:16</option>
+                <option value="16:9">16:9</option>
+                <option value="1:1">1:1</option>
+                <option value="4:3">4:3</option>
+                <option value="3:4">3:4</option>
+                <option value="21:9">21:9</option>
+              </select>
+            </label>
+          </div>
+          <textarea
+            value={museMotionDirection}
+            onChange={(e) => onMuseMotionDirection?.(e.target.value)}
+            placeholder="Optional motion / scene direction"
+            className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs text-white h-14"
+          />
+          <button
+            type="button"
+            disabled={isMuseVideoGenerating || sceneMuseBusy}
+            onClick={() => {
+              const char = allChars.find((c) => c.id === selectedCharId) ?? charProfile;
+              const set = allSets.find((s) => s.id === selectedSetId) ?? setProfile;
+              const pack = assembleCanonPack({
+                character: char,
+                setProfile: set,
+                charRefs,
+                setRefs,
+                composites,
+                keyframes: activeScene?.frames || [],
+                motionDirection: museMotionDirection || sceneAction,
+              });
+              const formatted = formatProviderPrompt(pack, 'muse-video');
+              setSceneMuseBusy(true);
+              void generateMuseCompositeVideo({
+                prompt: formatted.prompt,
+                referenceImages: formatted.images.map((still) => still.url),
+                duration: museVideoDuration,
+                ratio: museVideoRatio,
+              })
+                .then((result) => {
+                  onMuseClip?.({
+                    url: result.url,
+                    prompt: result.prompt,
+                    characterName: char.name,
+                    setName: set.name,
+                  });
+                })
+                .catch((error: unknown) => {
+                  setGateError(error instanceof Error ? error.message : 'Muse video generation failed.');
+                })
+                .finally(() => setSceneMuseBusy(false));
+            }}
+            className="w-full text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 py-2 rounded-lg disabled:opacity-50"
+          >
+            {isMuseVideoGenerating || sceneMuseBusy ? 'Forging Muse video...' : 'Muse Video 2 clip'}
+          </button>
+        </div>
       </div>
 
       {/* Flipbook Player */}

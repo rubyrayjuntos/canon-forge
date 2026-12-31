@@ -1,12 +1,14 @@
 import { CharacterProfile, SetProfile, Keyframe, KeyframeScene } from '../types';
 import { AESTHETIC_PROMPT_CORE } from '../constants';
-import { AwsCredentials, ProviderConfig } from './geminiService';
+import { ProviderConfig } from './geminiService';
+import { apiFetch } from '../utils/api';
 import {
   buildCharacterIdentityBlock,
   pickLockedShotReferences,
   shouldUseLockedInitImage,
   xaiReferenceInstruction,
 } from '../utils/identityLock.js';
+import { museReferenceInstruction } from './canonPack.js';
 
 // Exported so SceneForgePanel can call it directly for single-frame regeneration
 export function buildKeyframePrompt(
@@ -49,6 +51,7 @@ export function buildKeyframePrompt(
     Environment: ${set.name}, ${set.locationType}, ${set.style} style, ${set.lighting} lighting. ${set.details}.
     Action: ${temporalStage}
     ${options?.provider === 'xai' ? xaiReferenceInstruction(referenceImages, { hasFace, hasSet }) : ''}
+    ${options?.provider === 'muse' ? museReferenceInstruction(referenceImages) : ''}
     Style: High-fidelity cinematic photography. Keyframe ${frameIndex + 1} of ${frameCount}.`.trim();
 }
 
@@ -62,8 +65,7 @@ export function keyframeLockPayload(
   char: CharacterProfile,
   set: SetProfile,
   providerConfig: ProviderConfig,
-  canonHeadshotUrl: string | undefined,
-  awsCredentials?: AwsCredentials | null
+  canonHeadshotUrl: string | undefined
 ) {
   const referenceImages = pickLockedShotReferences({
     provider: providerConfig.provider,
@@ -83,7 +85,6 @@ export function keyframeLockPayload(
       type: 'CINEMATIC_COMPOSITE',
       referenceImages,
     }),
-    awsCredentials: awsCredentials || undefined,
     seed: char.seed,
   };
 }
@@ -94,12 +95,11 @@ export async function generateKeyframeSequence(
   scene: KeyframeScene,
   providerConfig: ProviderConfig,
   canonHeadshotUrl: string | undefined,
-  onFrameUpdate: (frameIndex: number, update: Partial<Keyframe>) => void,
-  awsCredentials?: AwsCredentials | null
+  onFrameUpdate: (frameIndex: number, update: Partial<Keyframe>) => void
 ): Promise<void> {
   const interval = Math.max(1, Math.min(8, scene.intervalSeconds)); // guard
   const frameCount = computeFrameCount(scene.totalDuration, interval);
-  const lock = keyframeLockPayload(char, set, providerConfig, canonHeadshotUrl, awsCredentials);
+  const lock = keyframeLockPayload(char, set, providerConfig, canonHeadshotUrl);
 
   const indices = Array.from({ length: frameCount }, (_, i) => i);
   await Promise.all(
@@ -121,7 +121,7 @@ export async function generateKeyframeSequence(
       onFrameUpdate(i, { status: 'generating', promptUsed: prompt });
 
       try {
-        const res = await fetch('/api/generate', {
+        const res = await apiFetch('/api/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -133,7 +133,6 @@ export async function generateKeyframeSequence(
             referenceImage: lock.referenceImage,
             referenceImages: lock.referenceImages,
             useInitImage: lock.useInitImage,
-            awsCredentials: lock.awsCredentials,
           }),
         });
         const data = await res.json();

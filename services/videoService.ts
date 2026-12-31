@@ -1,5 +1,6 @@
 import { CharacterProfile, SetProfile, CompositeConfig } from '../types';
 import { AESTHETIC_PROMPT_CORE } from '../constants';
+import { apiFetch } from '../utils/api';
 
 interface VideoResult {
   url: string;
@@ -7,7 +8,7 @@ interface VideoResult {
 }
 
 async function callVideoGenerate(prompt: string): Promise<VideoResult> {
-  const response = await fetch('/api/generate-video', {
+  const response = await apiFetch('/api/generate-video', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ prompt }),
@@ -20,6 +21,34 @@ async function callVideoGenerate(prompt: string): Promise<VideoResult> {
     if (err === 'AUTH_REQUIRED') throw new Error('AUTH_REQUIRED');
     if (err === 'KEY_LEAKED') throw new Error('Gemini API key was reported as leaked. Replace GEMINI_API_KEY in .env.');
     throw new Error('Video generation failed. Please try again.');
+  }
+  return data as VideoResult;
+}
+
+export async function generateMuseCompositeVideo(options: {
+  prompt: string;
+  referenceImages: string[];
+  duration: number;
+  ratio: string;
+}): Promise<VideoResult> {
+  const response = await apiFetch('/api/generate-muse-video', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      prompt: options.prompt,
+      referenceImages: options.referenceImages,
+      duration: options.duration,
+      ratio: options.ratio,
+    }),
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    const err = data?.error || 'VIDEO_FAILED';
+    if (err === 'TIMEOUT') throw new Error('Muse video generation timed out. Please try again.');
+    if (err === 'RATE_LIMITED') throw new Error('Rate limit reached. Please wait and try again.');
+    if (err === 'AUTH_REQUIRED') throw new Error('AUTH_REQUIRED');
+    if (err === 'SAFETY_BLOCK') throw new Error('The selected provider rejected this video request.');
+    throw new Error('Muse video generation failed. Please try again.');
   }
   return data as VideoResult;
 }

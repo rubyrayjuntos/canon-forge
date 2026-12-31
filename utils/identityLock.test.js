@@ -370,7 +370,7 @@ describe('identity lock', () => {
   });
 
   it('does not attach the canon headshot as a reference for figure-study shots', () => {
-    for (const provider of ['xai', 'gemini', 'local-sd', 'local-llm', 'venice', 'aws']) {
+    for (const provider of ['xai', 'gemini', 'muse', 'local-sd', 'local-llm', 'venice', 'aws']) {
       for (const type of ['BODY_NUDE_FRONT', 'BODY_NUDE_THREE_QUARTER', 'BODY_NUDE_PROFILE', 'BODY_NUDE_BACK']) {
         assert.deepEqual(
           pickLockedShotReferences({
@@ -416,6 +416,25 @@ describe('identity lock', () => {
         canonHeadshotUrl: 'https://face',
       }),
       ['https://face']
+    );
+    assert.deepEqual(
+      pickLockedShotReferences({
+        provider: 'muse',
+        forgeType: 'CharacterForge',
+        type: 'WARDROBE',
+        canonHeadshotUrl: 'https://face',
+      }),
+      ['https://face']
+    );
+    assert.deepEqual(
+      pickLockedShotReferences({
+        provider: 'muse',
+        forgeType: 'CompositorForge',
+        type: 'CINEMATIC_COMPOSITE',
+        canonHeadshotUrl: 'https://face',
+        setProfile: { canonWideUrl: 'https://wide' },
+      }),
+      ['https://face', 'https://wide']
     );
   });
 

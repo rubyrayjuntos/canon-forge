@@ -43,6 +43,7 @@ services:
       - VITE_LOCAL_SD_URL=http://stable-diffusion:17860
       - VITE_USE_LOCAL_SD=true
       - VITE_HOST=0.0.0.0
+      - HOST=0.0.0.0
       - PORT=3001
     volumes:
       - .:/app

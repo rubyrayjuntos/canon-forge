@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { CharacterProfile } from '../types';
-import { AwsCredentials, ProviderConfig } from '../services/geminiService';
+import { ProviderConfig } from '../services/geminiService';
+import { apiFetch } from '../utils/api';
 import { AESTHETIC_PROMPT_CORE } from '../constants';
 import { buildCharacterIdentityBlock, HEADSHOT_SCENE, HEADSHOT_NEGATIVE_CONSTRAINTS } from '../utils/identityLock.js';
 
@@ -8,7 +9,6 @@ interface CanonHeadshotDialogProps {
   isOpen: boolean;
   profile: CharacterProfile;
   providerConfig: ProviderConfig;
-  awsCredentials?: AwsCredentials | null;
   onApprove: (canonUrl: string) => void;
   onGenerateFromDescription: () => void;
   onClose: () => void;
@@ -49,7 +49,7 @@ async function downscaleImage(file: File): Promise<{ b64: string; mimeType: stri
 }
 
 const CanonHeadshotDialog: React.FC<CanonHeadshotDialogProps> = ({
-  isOpen, profile, providerConfig, awsCredentials = null, onApprove, onGenerateFromDescription, onClose,
+  isOpen, profile, providerConfig, onApprove, onGenerateFromDescription, onClose,
 }) => {
   const [state, setState] = useState<DialogState>('upload');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -107,14 +107,13 @@ const CanonHeadshotDialog: React.FC<CanonHeadshotDialogProps> = ({
         aspectRatio: '1:1',
         provider: providerConfig.provider === 'local-llm' ? 'local-sd' : providerConfig.provider,
         model: providerConfig.model,
-        awsCredentials: awsCredentials || undefined,
       };
       if (attachPhoto) {
         body.referenceImage = photoRef;
         body.referenceImages = [photoRef];
         body.useInitImage = providerConfig.provider === 'xai' || providerConfig.provider === 'local-llm';
       }
-      const res = await fetch('/api/generate', {
+      const res = await apiFetch('/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),

@@ -18,11 +18,50 @@ import {
   resolveTextModel,
   resolveTextProvider,
 } from './textGen.js';
+import {
+  buildMuseImageRequest,
+  mapMuseError,
+  MUSE_IMAGE_MODEL,
+  normalizeMuseImageUrl,
+  pollMuseVideoJob,
+} from './muse.js';
+import { assembleCanonPack } from '../services/canonPack.js';
+import { buildCanonPackZip } from './canonPackZip.js';
 import { applyEnv, watchEnv } from './env.js';
+import {
+  getKeyStatuses,
+  getSessionSecret,
+  removeProviderKey,
+  resolveAwsCredentials,
+  resolveProviderKey,
+  setAwsCredentials,
+  setProviderKey,
+} from './keyStore.js';
+import {
+  assertSafeBind,
+  clearSessionCookieHeader,
+  createAuthMiddleware,
+  createCsrfMiddleware,
+  createSessionToken,
+  canonPackRateLimiter,
+  generateRateLimiter,
+  maxPromptLength,
+  museVideoRateLimiter,
+  passwordRequired,
+  readSession,
+  referenceToBase64,
+  requestIsSecure,
+  resolveBindHost,
+  sessionCookieHeader,
+  textRateLimiter,
+  timingSafePasswordEqual,
+  videoRateLimiter,
+} from './security.js';
 
 applyEnv();
 
 const app = express();
+app.set('trust proxy', 1);
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3001;
 const MODEL_NAME = process.env.GEMINI_MODEL || 'gemini-3-pro-image-preview';
 const MAX_INT32 = 2147483647;
@@ -60,18 +99,23 @@ const AWS_IMAGE_MODELS = (process.env.AWS_BEDROCK_IMAGE_MODEL_IDS || 'amazon.tit
   .map((m) => m.trim())
   .filter(Boolean);
 const XAI_IMAGE_MODEL = process.env.XAI_IMAGE_MODEL || 'grok-imagine-image';
+const MUSE_VIDEO_TIMEOUT_MS = process.env.MUSE_VIDEO_TIMEOUT_MS
+  ? Number(process.env.MUSE_VIDEO_TIMEOUT_MS)
+  : 360000;
+const MUSE_VIDEO_POLL_INTERVAL_MS = process.env.MUSE_VIDEO_POLL_INTERVAL_MS
+  ? Number(process.env.MUSE_VIDEO_POLL_INTERVAL_MS)
+  : 12000;
 const XAI_IMAGE_MODELS = (process.env.XAI_IMAGE_MODELS || XAI_IMAGE_MODEL)
   .split(',')
   .map((m) => m.trim())
   .filter(Boolean);
-let XAI_API_KEY = process.env.XAI_API_KEY;
 const XAI_TEXT_MODEL = process.env.XAI_TEXT_MODEL || 'grok-3';
 const GEMINI_TEXT_MODEL = process.env.GEMINI_TEXT_MODEL || 'gemini-2.5-flash';
 const VENICE_TEXT_MODEL = process.env.VENICE_TEXT_MODEL || 'llama-3.3-70b';
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'llama3';
 
-let bedrockRuntimeClient;
-function getBedrockRuntimeClient(credentials) {
+function bedrockClientConfig() {
+  const credentials = resolveAwsCredentials();
   const config = { region: credentials?.region || AWS_REGION };
   if (credentials?.accessKeyId && credentials?.secretAccessKey) {
     config.credentials = {
@@ -79,30 +123,16 @@ function getBedrockRuntimeClient(credentials) {
       secretAccessKey: credentials.secretAccessKey,
       sessionToken: credentials.sessionToken,
     };
-    // Create a new client if custom credentials are provided
-    return new BedrockRuntimeClient(config);
   }
-  if (!bedrockRuntimeClient) {
-    bedrockRuntimeClient = new BedrockRuntimeClient(config);
-  }
-  return bedrockRuntimeClient;
+  return config;
 }
 
-let bedrockClient;
-function getBedrockClient(credentials) {
-  const config = { region: credentials?.region || AWS_REGION };
-  if (credentials?.accessKeyId && credentials?.secretAccessKey) {
-    config.credentials = {
-      accessKeyId: credentials.accessKeyId,
-      secretAccessKey: credentials.secretAccessKey,
-      sessionToken: credentials.sessionToken,
-    };
-    return new BedrockClient(config);
-  }
-  if (!bedrockClient) {
-    bedrockClient = new BedrockClient(config);
-  }
-  return bedrockClient;
+function getBedrockRuntimeClient() {
+  return new BedrockRuntimeClient(bedrockClientConfig());
+}
+
+function getBedrockClient() {
+  return new BedrockClient(bedrockClientConfig());
 }
 
 
@@ -118,8 +148,23 @@ function decodeBody(body) {
   return String(body);
 }
 
-async function generateAwsBedrockImage({ modelId, prompt, width, height, safeSeed, credentials }) {
-  const client = getBedrockRuntimeClient(credentials);
+async function refsToDataUrls(refs) {
+  const out = [];
+  for (const ref of refs) {
+    if (typeof ref !== 'string' || !ref) continue;
+    if (ref.startsWith('data:')) {
+      out.push(ref);
+      continue;
+    }
+    const b64 = await referenceToBase64(ref);
+    if (!b64) continue;
+    out.push(ref.startsWith('https://') ? `data:image/jpeg;base64,${b64}` : ref);
+  }
+  return out;
+}
+
+async function generateAwsBedrockImage({ modelId, prompt, width, height, safeSeed }) {
+  const client = getBedrockRuntimeClient();
   let body;
 
   if (modelId.startsWith('amazon.titan-image') || modelId.startsWith('amazon.nova-canvas')) {
@@ -190,19 +235,6 @@ function getLocalSdDimensions(aspectRatio) {
   };
 }
 
-async function referenceToBase64(referenceImage) {
-  if (!referenceImage || typeof referenceImage !== 'string') return '';
-  const dataMatch = referenceImage.match(/^data:[^;]+;base64,(.+)$/);
-  if (dataMatch) return dataMatch[1];
-  if (referenceImage.startsWith('http://') || referenceImage.startsWith('https://')) {
-    const imgRes = await fetch(referenceImage);
-    if (!imgRes.ok) return '';
-    const buf = Buffer.from(await imgRes.arrayBuffer());
-    return buf.toString('base64');
-  }
-  return referenceImage;
-}
-
 function uniqueReferenceImages(referenceImage, referenceImages) {
   const list = [];
   if (typeof referenceImage === 'string' && referenceImage) list.push(referenceImage);
@@ -215,6 +247,8 @@ function uniqueReferenceImages(referenceImage, referenceImages) {
 }
 
 app.use(express.json({ limit: '20mb' }));
+app.use(createCsrfMiddleware());
+app.use(createAuthMiddleware(() => getSessionSecret()));
 
 const GEMINI_IMAGE_MODELS = [
   'gemini-3-pro-image-preview',
@@ -222,20 +256,79 @@ const GEMINI_IMAGE_MODELS = [
   'gemini-2.5-flash-image',
 ];
 
+app.get('/api/auth/status', (req, res) => {
+  const required = passwordRequired();
+  return res.json({
+    required,
+    authenticated: !required || readSession(req, getSessionSecret()),
+  });
+});
+
+app.post('/api/login', (req, res) => {
+  const expected = String(process.env.CANON_FORGE_PASSWORD || '');
+  if (!expected.trim()) {
+    return res.json({ ok: true, required: false });
+  }
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (!timingSafePasswordEqual(password, expected)) {
+    return res.status(401).json({ error: 'LOGIN_FAILED' });
+  }
+  const token = createSessionToken(getSessionSecret());
+  res.setHeader('Set-Cookie', sessionCookieHeader(token, { secure: requestIsSecure(req) }));
+  return res.json({ ok: true, required: true });
+});
+
+app.post('/api/logout', (req, res) => {
+  res.setHeader('Set-Cookie', clearSessionCookieHeader({ secure: requestIsSecure(req) }));
+  return res.json({ ok: true });
+});
+
+app.get('/api/settings/keys', (_req, res) => {
+  return res.json({ providers: getKeyStatuses() });
+});
+
+app.put('/api/settings/keys/:provider', (req, res) => {
+  const provider = String(req.params.provider || '');
+  try {
+    if (provider === 'aws') {
+      const status = setAwsCredentials(req.body ?? {});
+      return res.json({ provider, ...status });
+    }
+    const status = setProviderKey(provider, req.body?.key);
+    return res.json({ provider, ...status });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'INVALID_KEY';
+    if (message === 'UNKNOWN_PROVIDER') return res.status(404).json({ error: message });
+    return res.status(400).json({ error: 'INVALID_KEY' });
+  }
+});
+
+app.delete('/api/settings/keys/:provider', (req, res) => {
+  const provider = String(req.params.provider || '');
+  try {
+    const status = removeProviderKey(provider);
+    return res.json({ provider, ...status });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'UNKNOWN_PROVIDER';
+    if (message === 'UNKNOWN_PROVIDER') return res.status(404).json({ error: message });
+    return res.status(400).json({ error: message });
+  }
+});
+
 app.post('/api/models', async (req, res) => {
-  const { awsCredentials } = req.body ?? {};
-  const geminiKey = process.env.GEMINI_API_KEY;
-  const veniceKey = process.env.VENICE_API_KEY;
-  const awsAccessKey = process.env.AWS_ACCESS_KEY_ID;
-  const awsSecretKey = process.env.AWS_SECRET_ACCESS_KEY;
+  const geminiKey = resolveProviderKey('gemini');
+  const veniceKey = resolveProviderKey('venice');
+  const awsCreds = resolveAwsCredentials();
   const hasAwsRuntimeAuth = Boolean(
-    (awsAccessKey && awsSecretKey) || process.env.AWS_PROFILE || process.env.AWS_WEB_IDENTITY_TOKEN_FILE || process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI || process.env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI || process.env.AWS_EC2_METADATA_DISABLED === 'false'
+    awsCreds || process.env.AWS_PROFILE || process.env.AWS_WEB_IDENTITY_TOKEN_FILE || process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI || process.env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI || process.env.AWS_EC2_METADATA_DISABLED === 'false'
   );
-  const result = { gemini: [], venice: [], aws: [], xai: [] };
+  const result = { gemini: [], venice: [], aws: [], xai: [], muse: [] };
 
   if (geminiKey) {
     try {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${geminiKey}`);
+      const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+        headers: { 'x-goog-api-key': geminiKey },
+      });
       const data = await r.json();
       result.gemini = (data.models || [])
         .filter(m => GEMINI_IMAGE_MODELS.includes(m.name.replace('models/', '')))
@@ -257,9 +350,9 @@ app.post('/api/models', async (req, res) => {
     }
   }
 
-  if (hasAwsRuntimeAuth || awsCredentials) {
+  if (hasAwsRuntimeAuth) {
     try {
-      const client = getBedrockClient(awsCredentials);
+      const client = getBedrockClient();
       const command = new ListFoundationModelsCommand({
         byOutputModality: 'IMAGE'
       });
@@ -283,10 +376,11 @@ app.post('/api/models', async (req, res) => {
     result.aws = AWS_IMAGE_MODELS.map((id) => ({ id, name: id }));
   }
 
-  if (XAI_API_KEY) {
+  const xaiKey = resolveProviderKey('xai');
+  if (xaiKey) {
     try {
       const r = await fetch(xaiImageGenerationModelsUrl(), {
-        headers: { Authorization: `Bearer ${XAI_API_KEY}` },
+        headers: { Authorization: `Bearer ${xaiKey}` },
       });
       const data = await r.json();
       if (!r.ok) {
@@ -307,6 +401,8 @@ app.post('/api/models', async (req, res) => {
   } else if (XAI_IMAGE_MODELS.length > 0) {
     result.xai = XAI_IMAGE_MODELS.map((id) => ({ id, name: id }));
   }
+
+  result.muse = [{ id: MUSE_IMAGE_MODEL, name: 'Muse Image 2' }];
 
   return res.json(result);
 });
@@ -341,27 +437,34 @@ app.get('/api/health', async (_req, res) => {
     pingUrl(`${OLLAMA_URL}/api/tags`),
     pingUrl(`${process.env.LOCAL_SD_URL || 'http://localhost:7860'}/sdapi/v1/sd-models`),
   ]);
+  const required = passwordRequired();
   return res.json({
     envLoadedAt: process.env.CANON_ENV_LOADED_AT || null,
+    authRequired: required,
+    authenticated: !required || readSession(_req, getSessionSecret()),
     providers: {
-      xai: { configured: Boolean(XAI_API_KEY), note: 'Imagine for images, Grok for text' },
-      venice: { configured: Boolean(process.env.VENICE_API_KEY) },
-      gemini: { configured: Boolean(process.env.GEMINI_API_KEY), note: 'Also used for video' },
-      aws: { configured: Boolean(process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY) },
+      xai: { configured: Boolean(resolveProviderKey('xai')), note: 'Imagine for images, Grok for text' },
+      venice: { configured: Boolean(resolveProviderKey('venice')) },
+      gemini: { configured: Boolean(resolveProviderKey('gemini')), note: 'Also used for video' },
+      muse: { configured: Boolean(resolveProviderKey('meta')), note: 'Muse Image 2 and Muse Video 2' },
+      aws: { configured: Boolean(resolveAwsCredentials()) },
       'local-llm': { configured: true, available: ollama },
       'local-sd': { available: localSd },
     },
   });
 });
 
-app.post('/api/generate-text', async (req, res) => {
+app.post('/api/generate-text', textRateLimiter(), async (req, res) => {
   const { prompt, provider = 'local-llm', model } = req.body ?? {};
   console.log(`[text-gen] prompt received, len=${prompt?.length} provider=${provider}`);
   if (!prompt) return res.status(400).json({ error: 'INVALID_PROMPT' });
 
+  const xaiKey = resolveProviderKey('xai');
+  const geminiKey = resolveProviderKey('gemini');
+  const veniceKey = resolveProviderKey('venice');
   const textProvider = resolveTextProvider(provider, {
-    hasXai: Boolean(XAI_API_KEY),
-    hasGemini: Boolean(process.env.GEMINI_API_KEY),
+    hasXai: Boolean(xaiKey),
+    hasGemini: Boolean(geminiKey),
   });
   const textModel = resolveTextModel(textProvider, model, {
     xai: XAI_TEXT_MODEL,
@@ -374,11 +477,11 @@ app.post('/api/generate-text', async (req, res) => {
     let text = '';
 
     if (textProvider === 'xai') {
-      if (!XAI_API_KEY) return res.status(401).json({ error: 'AUTH_REQUIRED' });
+      if (!xaiKey) return res.status(401).json({ error: 'AUTH_REQUIRED' });
       const xaiRes = await fetch(`${XAI_API_BASE}/v1/chat/completions`, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${XAI_API_KEY}`,
+          Authorization: `Bearer ${xaiKey}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
@@ -397,7 +500,7 @@ app.post('/api/generate-text', async (req, res) => {
       }
       text = extractChatText(xaiData);
     } else if (textProvider === 'gemini') {
-      const apiKey = process.env.GEMINI_API_KEY;
+      const apiKey = geminiKey;
       if (!apiKey) return res.status(401).json({ error: 'AUTH_REQUIRED' });
       const ai = new GoogleGenAI({ apiKey });
       const response = await ai.models.generateContent({
@@ -406,7 +509,6 @@ app.post('/api/generate-text', async (req, res) => {
       });
       text = response.text || '';
     } else if (textProvider === 'venice') {
-      const veniceKey = process.env.VENICE_API_KEY;
       if (!veniceKey) return res.status(401).json({ error: 'AUTH_REQUIRED' });
       const veniceRes = await fetch(`${VENICE_API_BASE}/chat/completions`, {
         method: 'POST',
@@ -452,10 +554,13 @@ app.post('/api/generate-text', async (req, res) => {
   }
 });
 
-app.post('/api/generate', async (req, res) => {
-  const { prompt, seed, aspectRatio, fastRender, provider = 'gemini', model, referenceImage, referenceImages, useInitImage, awsCredentials } = req.body ?? {};
+app.post('/api/generate', generateRateLimiter(), async (req, res) => {
+  const { prompt, seed, aspectRatio, fastRender, provider = 'gemini', model, referenceImage, referenceImages, useInitImage } = req.body ?? {};
   if (!prompt || typeof prompt !== 'string') {
     return res.status(400).json({ error: 'INVALID_PROMPT' });
+  }
+  if (prompt.length > maxPromptLength()) {
+    return res.status(400).json({ error: 'PROMPT_TOO_LONG' });
   }
 
   const ratio = ALLOWED_ASPECT_RATIOS.has(aspectRatio) ? aspectRatio : '16:9';
@@ -468,7 +573,8 @@ app.post('/api/generate', async (req, res) => {
   try {
     // --- xAI Grok Imagine ---
     if (provider === 'xai') {
-      if (!XAI_API_KEY) return res.status(401).json({ error: 'AUTH_REQUIRED' });
+      const xaiKey = resolveProviderKey('xai');
+      if (!xaiKey) return res.status(401).json({ error: 'AUTH_REQUIRED' });
 
       // Use the edit/reference path whenever locked stills are present.
       // useInitImage remains a client hint; missing it must not drop the canon face.
@@ -485,7 +591,7 @@ app.post('/api/generate', async (req, res) => {
         fetch(isEdit ? xaiImagesEditsUrl() : xaiImagesGenerationsUrl(), {
           method: 'POST',
           headers: {
-            Authorization: `Bearer ${XAI_API_KEY}`,
+            Authorization: `Bearer ${xaiKey}`,
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(xaiBody),
@@ -508,6 +614,47 @@ app.post('/api/generate', async (req, res) => {
       }
 
       const url = normalizeXaiImageUrl(xaiData);
+      if (!url) return res.status(502).json({ error: 'NO_IMAGE_DATA' });
+      return res.json({ url, prompt });
+    }
+
+    // --- Meta Muse Image 2 ---
+    if (provider === 'muse') {
+      const metaKey = resolveProviderKey('meta');
+      if (!metaKey) return res.status(401).json({ error: 'AUTH_REQUIRED' });
+
+      const museRefs = await refsToDataUrls(refs);
+      const museRequest = buildMuseImageRequest({
+        model: model || MUSE_IMAGE_MODEL,
+        prompt,
+        aspectRatio: ratio,
+        referenceImages: museRefs,
+      });
+
+      const museRes = await Promise.race([
+        fetch(museRequest.url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${metaKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(museRequest.body),
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), REQUEST_TIMEOUT_MS)),
+      ]);
+
+      const museData = await museRes.json();
+      if (!museRes.ok) {
+        const mapped = mapMuseError({
+          status: museRes.status,
+          code: museData?.error?.code || museData?.code,
+          message: museData?.error?.message || museData?.message,
+        });
+        console.error('[muse] API error:', JSON.stringify(museData).slice(0, 500));
+        return res.status(mapped.status).json({ error: mapped.error });
+      }
+
+      const url = normalizeMuseImageUrl(museData);
       if (!url) return res.status(502).json({ error: 'NO_IMAGE_DATA' });
       return res.json({ url, prompt });
     }
@@ -570,7 +717,7 @@ app.post('/api/generate', async (req, res) => {
 
     // --- Venice AI ---
     if (provider === 'venice') {
-      const veniceKey = process.env.VENICE_API_KEY;
+      const veniceKey = resolveProviderKey('venice');
       if (!veniceKey) return res.status(401).json({ error: 'AUTH_REQUIRED' });
 
       const { width, height } = VENICE_ASPECT_RATIO_MAP[ratio] || VENICE_ASPECT_RATIO_MAP['16:9'];
@@ -620,14 +767,14 @@ app.post('/api/generate', async (req, res) => {
       const { width, height } = VENICE_ASPECT_RATIO_MAP[ratio] || VENICE_ASPECT_RATIO_MAP['16:9'];
       const modelId = model || AWS_DEFAULT_IMAGE_MODEL;
       const url = await Promise.race([
-        generateAwsBedrockImage({ modelId, prompt, width, height, safeSeed, credentials: awsCredentials }),
+        generateAwsBedrockImage({ modelId, prompt, width, height, safeSeed }),
         new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), REQUEST_TIMEOUT_MS)),
       ]);
       return res.json({ url, prompt });
     }
 
     // --- Gemini ---
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = resolveProviderKey('gemini');
     if (!apiKey) return res.status(401).json({ error: 'AUTH_REQUIRED' });
 
     const activeModel = model || MODEL_NAME;
@@ -705,8 +852,8 @@ app.post('/api/generate', async (req, res) => {
   }
 });
 
-app.post('/api/generate-video', async (req, res) => {
-  const apiKey = process.env.GEMINI_API_KEY;
+app.post('/api/generate-video', videoRateLimiter(), async (req, res) => {
+  const apiKey = resolveProviderKey('gemini');
   if (!apiKey) return res.status(401).json({ error: 'AUTH_REQUIRED' });
 
   const { prompt } = req.body ?? {};
@@ -780,6 +927,78 @@ app.post('/api/generate-video', async (req, res) => {
   }
 });
 
+app.post('/api/generate-muse-video', museVideoRateLimiter(), async (req, res) => {
+  const metaKey = resolveProviderKey('meta');
+  if (!metaKey) return res.status(401).json({ error: 'AUTH_REQUIRED' });
+
+  const { prompt, referenceImages, duration, ratio, previousVideoId } = req.body ?? {};
+  if (!prompt || typeof prompt !== 'string') {
+    return res.status(400).json({ error: 'INVALID_PROMPT' });
+  }
+  if (prompt.length > maxPromptLength()) {
+    return res.status(400).json({ error: 'PROMPT_TOO_LONG' });
+  }
+
+  const startedAt = Date.now();
+  console.log(`[muse-video] start len=${prompt.length} refs=${Array.isArray(referenceImages) ? referenceImages.length : 0}`);
+
+  try {
+    const museRefs = await refsToDataUrls(Array.isArray(referenceImages) ? referenceImages : []);
+    const result = await pollMuseVideoJob({
+      apiKey: metaKey,
+      prompt,
+      referenceImages: museRefs,
+      duration,
+      ratio: ratio || '9:16',
+      previousVideoId,
+      pollIntervalMs: MUSE_VIDEO_POLL_INTERVAL_MS,
+      timeoutMs: MUSE_VIDEO_TIMEOUT_MS,
+    });
+    console.log(`[muse-video] done in ${Date.now() - startedAt}ms`);
+    return res.json({ url: result.url, prompt: result.prompt, id: result.id });
+  } catch (error) {
+    const code = error?.code || (error instanceof Error ? error.message : 'VIDEO_FAILED');
+    const status = error?.status || (code === 'TIMEOUT' ? 504 : 500);
+    console.error(`[muse-video] failed after ${Date.now() - startedAt}ms: ${code}`);
+    if (code === 'SAFETY_BLOCK') return res.status(400).json({ error: 'SAFETY_BLOCK' });
+    if (code === 'AUTH_REQUIRED') return res.status(401).json({ error: 'AUTH_REQUIRED' });
+    if (code === 'RATE_LIMITED') return res.status(429).json({ error: 'RATE_LIMITED' });
+    if (code === 'TIMEOUT') return res.status(504).json({ error: 'TIMEOUT' });
+    if (code === 'MODEL_UNAVAILABLE') return res.status(503).json({ error: 'MODEL_UNAVAILABLE' });
+    return res.status(status >= 400 && status < 600 ? status : 500).json({ error: code === 'VIDEO_DOWNLOAD_FAILED' ? 'VIDEO_DOWNLOAD_FAILED' : 'VIDEO_FAILED' });
+  }
+});
+
+app.post('/api/canon-pack/export', canonPackRateLimiter(), async (req, res) => {
+  const body = req.body ?? {};
+  const pack = body.pack && Array.isArray(body.pack.stills)
+    ? body.pack
+    : assembleCanonPack(body);
+
+  if (!pack?.stills?.length) {
+    return res.status(400).json({ error: 'EMPTY_CANON_PACK' });
+  }
+
+  try {
+    const zip = await buildCanonPackZip(pack, {
+      resolveImage: async (url) => {
+        if (typeof url !== 'string' || !url) return null;
+        const dataMatch = url.match(/^data:[^;]+;base64,(.+)$/);
+        if (dataMatch) return Buffer.from(dataMatch[1], 'base64');
+        const b64 = await referenceToBase64(url);
+        return b64 ? Buffer.from(b64, 'base64') : null;
+      },
+    });
+    const stamp = String(pack.createdAt || new Date().toISOString()).replace(/[:.]/g, '-');
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="canon-pack-${stamp}.zip"`);
+    return res.send(zip);
+  } catch (error) {
+    console.error('[canon-pack] export failed:', error);
+    return res.status(500).json({ error: 'CANON_PACK_EXPORT_FAILED' });
+  }
+});
+
 if (process.env.NODE_ENV === 'production') {
   const __filename = fileURLToPath(import.meta.url);
   const __dirname = path.dirname(__filename);
@@ -791,12 +1010,30 @@ if (process.env.NODE_ENV === 'production') {
   });
 }
 
-app.listen(PORT, () => {
-  process.env.CANON_ENV_LOADED_AT = new Date().toISOString();
-  watchEnv((file) => {
-    XAI_API_KEY = process.env.XAI_API_KEY;
+export function createApp() {
+  return app;
+}
+
+export function startServer() {
+  const host = resolveBindHost();
+  try {
+    assertSafeBind({ host, password: process.env.CANON_FORGE_PASSWORD });
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  }
+
+  return app.listen(PORT, host, () => {
     process.env.CANON_ENV_LOADED_AT = new Date().toISOString();
-    console.log(`[env] reloaded ${file}`);
+    watchEnv((file) => {
+      process.env.CANON_ENV_LOADED_AT = new Date().toISOString();
+      console.log(`[env] reloaded ${file}`);
+    });
+    console.log(`Server listening on http://${host}:${PORT}`);
   });
-  console.log(`Server listening on http://localhost:${PORT}`);
-});
+}
+
+const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectRun) {
+  startServer();
+}

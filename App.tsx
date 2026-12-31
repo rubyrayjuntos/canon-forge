@@ -22,9 +22,11 @@ import {
   setProviderConfig,
   ProviderConfig,
 } from './services/geminiService';
-import { generateCompositeVideo } from './services/videoService';
+import { generateCompositeVideo, generateMuseCompositeVideo } from './services/videoService';
+import { assembleCanonPack, formatProviderPrompt } from './services/canonPack.js';
 import CharacterForm from './components/CharacterForm';
 import SceneForgePanel from './components/SceneForgePanel';
+import CanonPackPanel from './components/CanonPackPanel';
 import CanonChecklist from './components/CanonChecklist';
 import {
   CanonNextAction,
@@ -55,7 +57,8 @@ import {
 } from './utils/storage';
 import { useClipboard } from './hooks/useClipboard';
 import CanonHeadshotDialog from './components/CanonHeadshotDialog';
-import AwsAuthDialog from './components/AwsAuthDialog';
+import SettingsPanel from './components/SettingsPanel';
+import { apiFetch } from './utils/api';
 
 // --- Helper Functions ---
 const generateId = (): string => Math.random().toString(36).substring(2, 15);
@@ -613,11 +616,24 @@ const App: React.FC = () => {
     emotionTone: 'quiet resolve and focused anticipation',
     landmarkLock: 'Preserve established set landmarks and spacing from SetForge.',
   });
-  const [awsCredentials, setAwsCredentials] = useState<{ accessKeyId: string; secretAccessKey: string; sessionToken?: string; region: string } | null>(() => {
-    const saved = localStorage.getItem('canon_aws_auth');
-    return saved ? JSON.parse(saved) : null;
+  const [awsConfigured, setAwsConfigured] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [legacyAwsCreds, setLegacyAwsCreds] = useState<{ accessKeyId: string; secretAccessKey: string; sessionToken?: string; region?: string } | null>(() => {
+    try {
+      const saved = localStorage.getItem('canon_aws_auth');
+      if (!saved) return null;
+      const parsed = JSON.parse(saved) as { accessKeyId?: string; secretAccessKey?: string; sessionToken?: string; region?: string };
+      if (!parsed?.accessKeyId || !parsed?.secretAccessKey) return null;
+      return {
+        accessKeyId: parsed.accessKeyId,
+        secretAccessKey: parsed.secretAccessKey,
+        sessionToken: parsed.sessionToken,
+        region: parsed.region,
+      };
+    } catch {
+      return null;
+    }
   });
-  const [isAwsDialogOpen, setIsAwsDialogOpen] = useState(false);
 
   const [charRefs, setCharRefs] = useState<ReferenceImage[]>([]);
   const [setRefs, setSetRefs] = useState<ReferenceImage[]>([]);
@@ -631,16 +647,16 @@ const App: React.FC = () => {
   const [consistencyReport, setConsistencyReport] = useState<ConsistencyReportItem[]>([]);
 
   const [providerConfig, setProviderConfigState] = useState<ProviderConfig>({ provider: 'xai', model: 'grok-imagine-image' });
-  const [availableModels, setAvailableModels] = useState<{ gemini: {id:string;name:string}[]; venice: {id:string;name:string}[]; aws: {id:string;name:string}[]; xai: {id:string;name:string}[] }>({ gemini: [], venice: [], aws: [], xai: [] });
+  const [availableModels, setAvailableModels] = useState<{ gemini: {id:string;name:string}[]; venice: {id:string;name:string}[]; aws: {id:string;name:string}[]; xai: {id:string;name:string}[]; muse: {id:string;name:string}[] }>({ gemini: [], venice: [], aws: [], xai: [], muse: [] });
   const [localSdAvailable, setLocalSdAvailable] = useState(false);
   const [ollamaAvailable, setOllamaAvailable] = useState(false);
   const [providerHealth, setProviderHealth] = useState<Record<string, { configured?: boolean; available?: boolean; note?: string }>>({});
 
-  const fetchModels = useCallback((creds?: { accessKeyId: string; secretAccessKey: string; sessionToken?: string; region: string } | null) => {
-    fetch('/api/models', {
+  const fetchModels = useCallback(() => {
+    apiFetch('/api/models', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ awsCredentials: creds }),
+      body: JSON.stringify({}),
     })
       .then(r => r.json())
       .then(data => {
@@ -650,8 +666,8 @@ const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    fetchModels(awsCredentials);
-  }, [awsCredentials, fetchModels]);
+    fetchModels();
+  }, [fetchModels, awsConfigured]);
 
   // Handle auto-model selection when list changes or provider changes
   useEffect(() => {
@@ -668,22 +684,30 @@ const App: React.FC = () => {
         setProviderConfigState((prev) => ({ ...prev, model: nextModel }));
       }
     }
-  }, [availableModels.aws, availableModels.xai, providerConfig.model, providerConfig.provider]);
+
+    if (providerConfig.provider === 'muse') {
+      const nextModel = pickFirstModelIfMissing(providerConfig.model, availableModels.muse);
+      if (nextModel) {
+        setProviderConfigState((prev) => ({ ...prev, model: nextModel }));
+      }
+    }
+  }, [availableModels.aws, availableModels.muse, availableModels.xai, providerConfig.model, providerConfig.provider]);
 
   useEffect(() => {
-    if (providerConfig.provider === 'aws' && !awsCredentials) {
-      setIsAwsDialogOpen(true);
+    if (providerConfig.provider === 'aws' && !awsConfigured) {
+      setIsSettingsOpen(true);
     }
-  }, [providerConfig.provider, awsCredentials]);
+  }, [providerConfig.provider, awsConfigured]);
 
   useEffect(() => {
     const checkHealth = () => {
-      fetch('/api/health')
+      apiFetch('/api/health')
         .then((r) => r.json())
         .then((data) => {
           setProviderHealth(data.providers || {});
           setLocalSdAvailable(Boolean(data.providers?.['local-sd']?.available));
           setOllamaAvailable(Boolean(data.providers?.['local-llm']?.available));
+          setAwsConfigured(Boolean(data.providers?.aws?.configured));
         })
         .catch(() => {});
     };
@@ -705,6 +729,11 @@ const App: React.FC = () => {
   const [activeImageRenders, setActiveImageRenders] = useState(0);
   const activeImageRendersRef = useRef(0);
   const [isVideoGenerating, setIsVideoGenerating] = useState<boolean>(false);
+  const [isMuseVideoGenerating, setIsMuseVideoGenerating] = useState<boolean>(false);
+  const [isCanonPackOpen, setIsCanonPackOpen] = useState(false);
+  const [museVideoDuration, setMuseVideoDuration] = useState(8);
+  const [museVideoRatio, setMuseVideoRatio] = useState('9:16');
+  const [museMotionDirection, setMuseMotionDirection] = useState('');
   const [isCanonDialogOpen, setIsCanonDialogOpen] = useState(false);
   const skipDialogRef = useRef(false);
   const canonFaceUrlRef = useRef<string | undefined>(undefined);
@@ -819,8 +848,8 @@ const App: React.FC = () => {
       return Promise.resolve({ success: false });
     }
 
-    if (providerConfig.provider === 'aws' && !awsCredentials) {
-      setIsAwsDialogOpen(true);
+    if (providerConfig.provider === 'aws' && !awsConfigured) {
+      setIsSettingsOpen(true);
       return Promise.resolve({ success: false });
     }
 
@@ -928,10 +957,10 @@ const App: React.FC = () => {
         };
         const result =
           forgeType === 'CharacterForge'
-            ? await generateGeminiCharacterImage(liveChar, type as ReferenceType, awsCredentials)
+            ? await generateGeminiCharacterImage(liveChar, type as ReferenceType)
             : forgeType === 'SetForge'
-              ? await generateGeminiSetImage(liveSet, type as SetReferenceType, awsCredentials)
-              : await generateGeminiCompositeImage(liveChar, liveSet, compConfig, awsCredentials);
+              ? await generateGeminiSetImage(liveSet, type as SetReferenceType)
+              : await generateGeminiCompositeImage(liveChar, liveSet, compConfig);
 
         updateRef({
           url: result.url,
@@ -967,12 +996,13 @@ const App: React.FC = () => {
         const message = caughtMessage(e, 'An unknown error occurred');
         if (message === 'AUTH_REQUIRED') {
           if (providerConfig.provider === 'aws') {
-            setIsAwsDialogOpen(true);
+            setIsSettingsOpen(true);
           } else {
             const authHints: Record<string, string> = {
-              xai: 'xAI key missing or invalid. Set XAI_API_KEY in .env.',
-              venice: 'Venice key invalid. Update VENICE_API_KEY — the API reloads .env automatically.',
-              gemini: 'Gemini key missing or invalid. Set GEMINI_API_KEY in .env.',
+              xai: 'xAI key missing or invalid. Set it in Settings or XAI_API_KEY in .env.',
+              venice: 'Venice key invalid. Update it in Settings or VENICE_API_KEY — the API reloads .env automatically.',
+              gemini: 'Gemini key missing or invalid. Set it in Settings or GEMINI_API_KEY in .env.',
+              muse: 'Meta/Muse key missing or invalid. Set it in Settings or META_API_KEY in .env.',
               'local-llm': 'Local LLM is offline. Start Ollama / A1111.',
             };
             setToastState({
@@ -992,7 +1022,7 @@ const App: React.FC = () => {
       }
       })();
     });
-  }, [awsCredentials, charProfile, compConfig, providerConfig, setProfile]);
+  }, [awsConfigured, charProfile, compConfig, providerConfig, setProfile]);
 
   const handleGen = (type: string, forgeType: AppTab) => {
     void enqueueGeneration(type, forgeType);
@@ -1195,6 +1225,46 @@ const App: React.FC = () => {
     );
   };
 
+  const buildCurrentCanonPack = (motionDirection = museMotionDirection) =>
+    assembleCanonPack({
+      character: charProfile,
+      setProfile,
+      charRefs,
+      setRefs,
+      composites: compRefs,
+      composite: { compositorSpec: compConfig, verdict: 'approved' },
+      motionDirection,
+    });
+
+  const handleGenMuseVideo = async () => {
+    setIsMuseVideoGenerating(true);
+    try {
+      const pack = buildCurrentCanonPack();
+      const formatted = formatProviderPrompt(pack, 'muse-video');
+      const result = await generateMuseCompositeVideo({
+        prompt: formatted.prompt,
+        referenceImages: formatted.images.map((still) => still.url),
+        duration: museVideoDuration,
+        ratio: museVideoRatio,
+      });
+      const clip: VideoClip = {
+        id: generateId(),
+        url: result.url,
+        promptUsed: result.prompt,
+        characterName: charProfile.name,
+        setName: setProfile.name,
+        timestamp: Date.now(),
+      };
+      setVideoClips((prev) => [clip, ...prev]);
+    } catch (e: unknown) {
+      const message = caughtMessage(e, 'Muse video generation failed.');
+      setGenState((prev) => ({ ...prev, error: message }));
+      setLastFailure(message);
+    } finally {
+      setIsMuseVideoGenerating(false);
+    }
+  };
+
   const handleGenVideo = async () => {
     setIsVideoGenerating(true);
     try {
@@ -1218,7 +1288,7 @@ const App: React.FC = () => {
   };
 
   const requestGeneratedText = useCallback(async (prompt: string) => {
-    const res = await fetch('/api/generate-text', {
+    const res = await apiFetch('/api/generate-text', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1535,6 +1605,39 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
       {toastState.visible && (
         <Toast message={toastState.message} type={toastState.type} onClose={hideToast} />
       )}
+      {legacyAwsCreds && (
+        <div className="bg-amber-500/10 border-b border-amber-500/20 px-4 py-3 text-xs text-amber-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <span>AWS credentials were found in this browser. Move them to the server so they are no longer stored in localStorage.</span>
+          <button
+            onClick={() => {
+              void (async () => {
+                try {
+                  const response = await apiFetch('/api/settings/keys/aws', {
+                    method: 'PUT',
+                    body: JSON.stringify({
+                      accessKeyId: legacyAwsCreds.accessKeyId,
+                      secretAccessKey: legacyAwsCreds.secretAccessKey,
+                      sessionToken: legacyAwsCreds.sessionToken,
+                      region: legacyAwsCreds.region || 'us-east-1',
+                    }),
+                  });
+                  if (!response.ok) throw new Error('MOVE_FAILED');
+                  localStorage.removeItem('canon_aws_auth');
+                  setLegacyAwsCreds(null);
+                  setAwsConfigured(true);
+                  fetchModels();
+                  setToastState({ message: 'AWS credentials moved to the server.', type: 'success', visible: true });
+                } catch {
+                  setToastState({ message: 'Could not move AWS credentials to the server.', type: 'error', visible: true });
+                }
+              })();
+            }}
+            className="bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 px-3 py-1.5 rounded-lg uppercase tracking-widest text-[10px] font-bold"
+          >
+            Move to server
+          </button>
+        </div>
+      )}
       <header className="bg-slate-950/80 backdrop-blur border-b border-slate-800 p-4 sticky top-0 z-50">
         <div className="max-w-7xl mx-auto flex flex-col gap-4">
           <div className="flex flex-col md:flex-row justify-between items-center gap-3">
@@ -1556,7 +1659,7 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
                 <select
                   value={providerConfig.provider}
                   onChange={e => {
-                    const p = e.target.value as 'gemini' | 'venice' | 'aws' | 'xai' | 'local-llm';
+                    const p = e.target.value as 'gemini' | 'venice' | 'aws' | 'xai' | 'muse' | 'local-llm';
                     const defaultModel = p === 'gemini'
                       ? (availableModels.gemini[0]?.id || 'gemini-3-pro-image-preview')
                       : p === 'venice'
@@ -1565,6 +1668,8 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
                       ? (availableModels.aws[0]?.id || 'amazon.titan-image-generator-v2:0')
                       : p === 'xai'
                       ? (availableModels.xai[0]?.id || 'grok-imagine-image')
+                      : p === 'muse'
+                      ? (availableModels.muse[0]?.id || 'muse-image-2.0')
                       : 'local-llm';
                     setProviderConfigState({ provider: p, model: defaultModel });
                   }}
@@ -1574,6 +1679,7 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
                   <option value="venice" disabled={providerHealth.venice?.configured === false}>Venice</option>
                   <option value="aws">AWS</option>
                   <option value="xai" disabled={providerHealth.xai?.configured === false}>xAI</option>
+                  <option value="muse" disabled={providerHealth.muse?.configured === false}>Muse</option>
                   <option value="local-llm" disabled={Boolean(providerHealth['local-llm']) && !localSdAvailable && !ollamaAvailable}>Local LLM</option>
                 </select>
                 {providerConfig.provider !== 'local-llm' && (
@@ -1590,6 +1696,8 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
                         ? availableModels.venice
                         : providerConfig.provider === 'aws'
                         ? availableModels.aws
+                        : providerConfig.provider === 'muse'
+                        ? availableModels.muse
                         : availableModels.xai).map(m => (
                         <option key={m.id} value={m.id}>{m.name}</option>
                       ))}
@@ -1602,6 +1710,12 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
                   </span>
                 )}
               </div>
+              <button
+                onClick={() => setIsSettingsOpen(true)}
+                className="text-xs bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-slate-700 transition-colors"
+              >
+                Settings
+              </button>
               <button
                 onClick={() => save(activeTab === 'SetForge' ? 'set' : 'char')}
                 className="text-xs bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-slate-700 transition-colors"
@@ -1755,7 +1869,6 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
             isOpen={isCanonDialogOpen}
             profile={charProfile}
             providerConfig={providerConfig}
-            awsCredentials={awsCredentials}
             onApprove={(url) => {
               canonFaceUrlRef.current = url;
               setCharProfile((prev) => ({ ...prev, canonHeadshotUrl: url }));
@@ -2147,6 +2260,12 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
                         ? 'Forge canon composite'
                         : 'Lock face and coverage first'}
                   </button>
+                  <button
+                    onClick={() => setIsCanonPackOpen(true)}
+                    className="w-full text-xs text-indigo-300 hover:text-indigo-200 py-2 border border-slate-800 rounded-xl"
+                  >
+                    Canon Pack
+                  </button>
                   {canonProgress.hasComposite && (
                     <button
                       onClick={handleGenVideo}
@@ -2155,6 +2274,52 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
                     >
                       {isVideoGenerating ? 'Forging video...' : 'Later: video clip'}
                     </button>
+                  )}
+                  {canonProgress.hasComposite && (
+                    <div className="space-y-2 border border-slate-800 rounded-xl p-3">
+                      <p className="text-[10px] uppercase tracking-widest text-slate-500">Muse Video 2</p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="text-[10px] text-slate-500">
+                          Duration (s)
+                          <input
+                            type="number"
+                            min={4}
+                            max={30}
+                            value={museVideoDuration}
+                            onChange={(e) => setMuseVideoDuration(Math.max(4, Math.min(30, Number(e.target.value) || 8)))}
+                            className="mt-1 w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs text-white"
+                          />
+                        </label>
+                        <label className="text-[10px] text-slate-500">
+                          Aspect
+                          <select
+                            value={museVideoRatio}
+                            onChange={(e) => setMuseVideoRatio(e.target.value)}
+                            className="mt-1 w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs text-white"
+                          >
+                            <option value="9:16">9:16</option>
+                            <option value="16:9">16:9</option>
+                            <option value="1:1">1:1</option>
+                            <option value="4:3">4:3</option>
+                            <option value="3:4">3:4</option>
+                            <option value="21:9">21:9</option>
+                          </select>
+                        </label>
+                      </div>
+                      <textarea
+                        value={museMotionDirection}
+                        onChange={(e) => setMuseMotionDirection(e.target.value)}
+                        placeholder="Optional motion / scene direction"
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs text-white h-14"
+                      />
+                      <button
+                        onClick={() => void handleGenMuseVideo()}
+                        disabled={isMuseVideoGenerating}
+                        className="w-full text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 py-2 rounded-lg disabled:opacity-50"
+                      >
+                        {isMuseVideoGenerating ? 'Forging Muse video...' : 'Muse Video 2 clip'}
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -2233,17 +2398,57 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
               seedStills={sceneSeedStills}
               onConsumeSeedStills={clearSceneSeedStills}
               canonReady={canonProgress.hasComposite}
-              awsCredentials={awsCredentials}
+              charRefs={charRefs}
+              setRefs={setRefs}
+              composites={compRefs}
+              onOpenCanonPack={() => setIsCanonPackOpen(true)}
+              museVideoDuration={museVideoDuration}
+              museVideoRatio={museVideoRatio}
+              museMotionDirection={museMotionDirection}
+              onMuseVideoDuration={setMuseVideoDuration}
+              onMuseVideoRatio={setMuseVideoRatio}
+              onMuseMotionDirection={setMuseMotionDirection}
+              onGenerateMuseVideo={() => void handleGenMuseVideo()}
+              isMuseVideoGenerating={isMuseVideoGenerating}
+              onMuseClip={(clip) => {
+                setVideoClips((prev) => [
+                  {
+                    id: generateId(),
+                    url: clip.url,
+                    promptUsed: clip.prompt,
+                    characterName: clip.characterName,
+                    setName: clip.setName,
+                    timestamp: Date.now(),
+                  },
+                  ...prev,
+                ]);
+                setActiveTab('CompositorForge');
+              }}
             />
           </div>
         )}
-        <AwsAuthDialog
-          isOpen={isAwsDialogOpen}
-          onClose={() => setIsAwsDialogOpen(false)}
-          onSave={(creds) => {
-            setAwsCredentials(creds);
-            localStorage.setItem('canon_aws_auth', JSON.stringify(creds));
-            setToastState({ message: 'AWS session initiated locally.', type: 'success', visible: true });
+        <CanonPackPanel
+          isOpen={isCanonPackOpen}
+          onClose={() => setIsCanonPackOpen(false)}
+          character={charProfile}
+          setProfile={setProfile}
+          charRefs={charRefs}
+          setRefs={setRefs}
+          composites={compRefs}
+          compositeConfig={compConfig}
+        />
+        <SettingsPanel
+          isOpen={isSettingsOpen}
+          onClose={() => setIsSettingsOpen(false)}
+          onChanged={() => {
+            fetchModels();
+            apiFetch('/api/health')
+              .then((r) => r.json())
+              .then((data) => {
+                setProviderHealth(data.providers || {});
+                setAwsConfigured(Boolean(data.providers?.aws?.configured));
+              })
+              .catch(() => {});
           }}
         />
       </main>
@@ -2267,7 +2472,7 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
 
       <footer className="bg-slate-950 border-t border-slate-900 px-4 py-3 text-[10px] text-slate-500 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div className="flex flex-wrap items-center gap-3">
-          {(['xai', 'venice', 'gemini', 'aws', 'local-llm'] as const).map((id) => (
+          {(['xai', 'venice', 'gemini', 'muse', 'aws', 'local-llm'] as const).map((id) => (
             <span key={id} className="flex items-center gap-1.5 uppercase tracking-widest">
               <span className={`w-1.5 h-1.5 rounded-full ${providerOnline(id) ? 'bg-emerald-500' : 'bg-slate-700'}`}></span>
               {id === 'local-llm' ? 'local' : id}

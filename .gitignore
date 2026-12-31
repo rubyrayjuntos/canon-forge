@@ -28,4 +28,9 @@ dist-ssr
 
 # Secrets — keep local env files out of git
 .env
+.env.local
+
+# Encrypted provider keys and local encryption keyfile
+data/
+.canon-forge-key
 

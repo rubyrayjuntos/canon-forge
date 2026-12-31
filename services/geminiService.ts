@@ -15,13 +15,8 @@ import {
   shotAspectRatio,
   xaiReferenceInstruction,
 } from "../utils/identityLock.js";
-
-export interface AwsCredentials {
-  accessKeyId: string;
-  secretAccessKey: string;
-  sessionToken?: string;
-  region: string;
-}
+import { apiFetch } from "../utils/api";
+import { museReferenceInstruction } from "./canonPack.js";
 
 interface GenerationResult {
   url: string;
@@ -52,7 +47,7 @@ function filled(value: unknown, fallback: string): string {
 }
 
 export interface ProviderConfig {
-  provider: 'gemini' | 'venice' | 'aws' | 'xai' | 'local-llm';
+  provider: 'gemini' | 'venice' | 'aws' | 'xai' | 'muse' | 'local-llm';
   model: string;
 }
 
@@ -67,7 +62,6 @@ async function callGemini(
   seed: number,
   aspectRatio: "1:1" | "3:4" | "4:3" | "9:16" | "16:9" = "16:9",
   referenceImage?: string,
-  awsCredentials?: AwsCredentials | null,
   options?: { useInitImage?: boolean; referenceImages?: string[]; provider?: ProviderConfig['provider']; model?: string }
 ): Promise<GenerationResult> {
   try {
@@ -76,17 +70,20 @@ async function callGemini(
     const refs = [referenceImage, ...(options?.referenceImages || [])].filter(
       (url): url is string => Boolean(url)
     );
-    const response = await fetch('/api/generate', {
+    const musePrompt =
+      provider === 'muse' && refs.length > 0 && !prompt.includes('@Image1')
+        ? `${museReferenceInstruction(refs)}\n${prompt}`
+        : prompt;
+    const response = await apiFetch('/api/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        prompt, seed, aspectRatio,
+        prompt: musePrompt, seed, aspectRatio,
         provider: provider === 'local-llm' ? 'local-sd' : provider,
         model,
         referenceImage: refs[0],
         referenceImages: refs,
         useInitImage: options?.useInitImage,
-        awsCredentials,
       }),
     });
     const data = await response.json();
@@ -163,7 +160,6 @@ export function buildCharacterPrompt(
 export async function generateCharacterImage(
   profile: CharacterProfile,
   type: ReferenceType,
-  awsCredentials?: AwsCredentials | null,
   providerOverride?: Partial<ProviderConfig>
 ): Promise<GenerationResult> {
   const provider = providerOverride?.provider || activeProviderConfig.provider;
@@ -187,7 +183,6 @@ export async function generateCharacterImage(
     profile.seed,
     shotAspectRatio(type) as "1:1" | "3:4" | "4:3" | "9:16" | "16:9",
     referenceImages[0],
-    awsCredentials,
     {
       provider,
       model: providerOverride?.model,
@@ -199,12 +194,11 @@ export async function generateCharacterImage(
 
 export async function generateSetImage(
   profile: SetProfile,
-  type: SetReferenceType,
-  awsCredentials?: AwsCredentials | null
+  type: SetReferenceType
 ): Promise<GenerationResult> {
   const prompt = buildSetPrompt(profile, type);
   const setRef = setLockReferenceUrl(profile, type);
-  return callGemini(prompt, profile.seed, "16:9", setRef, awsCredentials, {
+  return callGemini(prompt, profile.seed, "16:9", setRef, {
     useInitImage: Boolean(setRef) && shouldUseInitImage({
       provider: activeProviderConfig.provider,
       forgeType: 'SetForge',
@@ -255,8 +249,7 @@ export function buildSetPrompt(
 export async function generateCompositeImage(
   char: CharacterProfile,
   set: SetProfile,
-  config: CompositeConfig,
-  awsCredentials?: AwsCredentials | null
+  config: CompositeConfig
 ): Promise<GenerationResult> {
   const provider = activeProviderConfig.provider;
   const referenceImages = pickLockedShotReferences({
@@ -335,7 +328,7 @@ export async function generateCompositeImage(
 
     Style: ${compositionStyle}.`.trim();
 
-  return callGemini(prompt, char.seed, "16:9", referenceImages[0], awsCredentials, {
+  return callGemini(prompt, char.seed, "16:9", referenceImages[0], {
     referenceImages,
     useInitImage: useInit,
   });
