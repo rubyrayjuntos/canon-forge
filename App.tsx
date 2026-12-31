@@ -43,6 +43,7 @@ import {
   normalizeCharacterUndergarments,
   readUndergarmentSelection,
 } from './utils/undergarments.js';
+import { withAdjustedCharacterSeed } from './utils/veniceSeed.js';
 import {
   loadSavedCharacters,
   loadSavedSets,
@@ -590,11 +591,13 @@ const ReferenceGallery: React.FC<ReferenceGalleryProps> = ({
 const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<AppTab>('CharacterForge');
 
-  const [charProfile, setCharProfile] = useState<CharacterProfile>({
-    ...INITIAL_CHARACTER_PROFILE,
-    id: generateId(),
-    seed: generateSeed(),
-  });
+  const [charProfile, setCharProfile] = useState<CharacterProfile>(() =>
+    withAdjustedCharacterSeed({
+      ...INITIAL_CHARACTER_PROFILE,
+      id: generateId(),
+      seed: generateSeed(),
+    })
+  );
   const [setProfile, setSetProfile] = useState<SetProfile>({
     ...INITIAL_SET_PROFILE,
     id: generateId(),
@@ -727,6 +730,26 @@ const App: React.FC = () => {
   }, [charProfile.canonHeadshotUrl]);
 
   useEffect(() => {
+    const adjusted = withAdjustedCharacterSeed(charProfile);
+    if (adjusted === charProfile) return;
+    setCharProfile(adjusted);
+    setSavedChars((prev) => {
+      if (!prev.some((character) => character.id === adjusted.id)) return prev;
+      const updated = prev.map((character) =>
+        character.id === adjusted.id ? { ...character, seed: adjusted.seed } : character
+      );
+      saveCharacters(updated);
+      return updated;
+    });
+    setPersonalStarter((prev) => {
+      if (!prev || prev.id !== adjusted.id || prev.seed === adjusted.seed) return prev;
+      const next = { ...prev, seed: adjusted.seed };
+      savePersonalStarter(next);
+      return next;
+    });
+  }, [charProfile]);
+
+  useEffect(() => {
     canonWideUrlRef.current = setProfile.canonWideUrl;
     canonMediumUrlRef.current = setProfile.canonMediumUrl;
   }, [setProfile.canonWideUrl, setProfile.canonMediumUrl]);
@@ -758,9 +781,10 @@ const App: React.FC = () => {
   }, []);
 
   const saveCurrentAsPersonalStarter = useCallback(() => {
-    const success = savePersonalStarter(charProfile);
+    const profile = withAdjustedCharacterSeed(charProfile);
+    const success = savePersonalStarter(profile);
     if (success) {
-      setPersonalStarter(charProfile);
+      setPersonalStarter(profile);
       setToastState({
         message: 'Saved current character as Personal Starter.',
         type: 'success',
@@ -777,7 +801,8 @@ const App: React.FC = () => {
 
   const save = (type: 'char' | 'set') => {
     if (type === 'char') {
-      const updated = [...savedChars.filter((c) => c.id !== charProfile.id), charProfile];
+      const profile = withAdjustedCharacterSeed(charProfile);
+      const updated = [...savedChars.filter((c) => c.id !== profile.id), profile];
       const success = saveCharacters(updated);
       if (success) {
         setSavedChars(updated);
@@ -918,7 +943,7 @@ const App: React.FC = () => {
         let success = false;
       try {
         const liveChar = {
-          ...normalizeCharacterUndergarments(charProfileRef.current),
+          ...normalizeCharacterUndergarments(withAdjustedCharacterSeed(charProfileRef.current)),
           canonHeadshotUrl: canonFaceUrlRef.current,
         };
         const liveSet = {
