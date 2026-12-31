@@ -19,7 +19,7 @@ A TypeScript / React 19 / Vite 6 studio with an Express generation proxy. Four f
 
 Generations go through Express (`/api/generate`, `/api/generate-video`, `/api/generate-text`). Keys stay on the server. Client default image provider in source is **xAI** (Grok Imagine). Also wired: Gemini, Venice, Amazon Bedrock (Titan / SD), local Stable Diffusion. Video is Veo (`veo-3.0-fast-generate-001` by default), 8 seconds, 16:9.
 
-Identity lock lives in `utils/identityLock.js` (unit-tested): prompt contracts plus optional attached stills when the provider accepts a reference or init image.
+Identity lock lives in `utils/identityLock.js` (unit-tested): prompt contracts plus attached stills. On xAI (`grok-imagine-image`), locked character sheets send the canon face; composites and keyframes send the face and the locked wide/medium set still (up to 5 references on `/v1/images/edits`).
 
 ## What this is not
 
@@ -29,7 +29,7 @@ Identity lock lives in `utils/identityLock.js` (unit-tested): prompt contracts p
 - Not a finished editorial NLE — no lip-sync, no timeline
 - Not the static portfolio HTML; Pages cannot keep provider keys
 
-Profiles persist in `localStorage`. Optional AWS credential dialog exists for Bedrock. The `Dockerfile` in tree is a **dev** stage. `render.yaml` and a GHCR workflow exist; they are not proof of a live multi-tenant service.
+Profiles persist in `localStorage`. Optional AWS credential dialog exists for Bedrock. The `Dockerfile` has a development stage and a production stage that builds the client and runs `server/index.js` with `NODE_ENV=production`. `render.yaml` and a GHCR workflow exist; they are not proof of a live multi-tenant service.
 
 ## Stack
 
@@ -58,8 +58,9 @@ npm start
 ```
 
 ```bash
-npm test   # identityLock + provider helpers
+npm test        # identityLock + provider helpers
 npm run lint
+npm run typecheck
 ```
 
 ## Source map
@@ -67,4 +68,4 @@ npm run lint
 - Client: `App.tsx`, `components/`, `services/geminiService.ts`
 - Identity lock: `utils/identityLock.js`
 - Proxy: `server/index.js`, `server/xai.js`, `server/bedrockModels.js`
-- CI: `.github/workflows/ci.yml` (lint + `vite build`)
+- CI: `.github/workflows/ci.yml` (lint, typecheck, test, `vite build`)

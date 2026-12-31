@@ -20,13 +20,18 @@ const FlipbookPlayer: React.FC<FlipbookPlayerProps> = ({
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const canPlay = frames.some((f) => f.status === 'done');
-  const activeFrame = frames[activeIndex];
+  const framesKey = frames.map((frame) => frame.id).join('|');
+  const [seenFramesKey, setSeenFramesKey] = useState(framesKey);
 
-  // Reset active index when frames array changes length (new scene)
-  useEffect(() => {
+  // Adjust playback during render when a new scene's frames arrive.
+  if (framesKey !== seenFramesKey) {
+    setSeenFramesKey(framesKey);
     setActiveIndex(0);
     setIsPlaying(false);
-  }, [frames.length]);
+  }
+
+  const safeIndex = frames.length === 0 ? 0 : Math.min(activeIndex, frames.length - 1);
+  const activeFrame = frames[safeIndex];
 
   // Playback loop
   useEffect(() => {
@@ -47,7 +52,7 @@ const FlipbookPlayer: React.FC<FlipbookPlayerProps> = ({
       {/* Preview window */}
       <div className="relative w-full aspect-video bg-slate-950 rounded-xl overflow-hidden border border-slate-800 flex items-center justify-center">
         {activeFrame?.status === 'done' && activeFrame.url ? (
-          <img src={activeFrame.url} className="w-full h-full object-cover" alt={`Frame ${activeIndex + 1}`} />
+          <img src={activeFrame.url} className="w-full h-full object-cover" alt={`Frame ${safeIndex + 1}`} />
         ) : (
           <div className="flex flex-col items-center gap-2 text-slate-600">
             <i className="fas fa-film text-3xl"></i>
@@ -62,7 +67,7 @@ const FlipbookPlayer: React.FC<FlipbookPlayerProps> = ({
           </div>
         )}
         <div className="absolute bottom-3 left-3 bg-black/60 rounded-lg px-3 py-1 text-xs font-mono text-slate-300">
-          Frame {activeIndex + 1} of {frames.length} · {activeIndex * intervalSeconds}s / {totalDuration}s
+          Frame {safeIndex + 1} of {frames.length} · {safeIndex * intervalSeconds}s / {totalDuration}s
         </div>
       </div>
 
@@ -73,7 +78,7 @@ const FlipbookPlayer: React.FC<FlipbookPlayerProps> = ({
             key={frame.id}
             frame={frame}
             index={i}
-            isActive={i === activeIndex}
+            isActive={i === safeIndex}
             intervalSeconds={intervalSeconds}
             onClick={() => setActiveIndex(i)}
             onRegenerate={() => onRegenerateFrame(i)}

@@ -25,10 +25,11 @@ import {
 import { generateCompositeVideo } from './services/videoService';
 import CharacterForm from './components/CharacterForm';
 import SceneForgePanel from './components/SceneForgePanel';
-import CanonChecklist, {
+import CanonChecklist from './components/CanonChecklist';
+import {
   CanonNextAction,
   getCanonProgress,
-} from './components/CanonChecklist';
+} from './utils/canonProgress';
 import Toast from './components/Toast';
 import { downloadImage, copyToClipboard } from './utils/helpers';
 import { pickFirstModelIfMissing } from './utils/providerModels';
@@ -55,9 +56,13 @@ import AwsAuthDialog from './components/AwsAuthDialog';
 const generateId = (): string => Math.random().toString(36).substring(2, 15);
 const generateSeed = (): number => Math.floor(Math.random() * 2147483647);
 
-function parseJsonObject(text: string): Record<string, any> {
+function parseJsonObject(text: string): Record<string, unknown> {
   const cleanJson = text.match(/\{[\s\S]*\}/)?.[0] || text;
-  return JSON.parse(cleanJson);
+  return JSON.parse(cleanJson) as Record<string, unknown>;
+}
+
+function caughtMessage(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
 }
 
 const MALE_UNDERGARMENT_TYPES = [
@@ -92,7 +97,7 @@ function pickAllowed(value: unknown, allowed: string[], fallback: string): strin
   return match || fallback;
 }
 
-function characterFromLlmJson(generated: Record<string, any>): CharacterProfile {
+function characterFromLlmJson(generated: Record<string, unknown>): CharacterProfile {
   const undergarmentType = pickAllowed(
     generated.undergarmentType,
     MALE_UNDERGARMENT_TYPES,
@@ -377,9 +382,12 @@ const ReferenceGallery: React.FC<ReferenceGalleryProps> = ({
   React.useEffect(() => {
     if (images.length > 0) {
       const newestImage = images[0];
-      if (!loadingImages.has(newestImage.id)) {
-        setLoadingImages((prev) => new Set(prev).add(newestImage.id));
-      }
+      setLoadingImages((prev) => {
+        if (prev.has(newestImage.id)) return prev;
+        const next = new Set(prev);
+        next.add(newestImage.id);
+        return next;
+      });
     }
   }, [images]);
 
@@ -656,7 +664,7 @@ const App: React.FC = () => {
   const [ollamaAvailable, setOllamaAvailable] = useState(false);
   const [providerHealth, setProviderHealth] = useState<Record<string, { configured?: boolean; available?: boolean; note?: string }>>({});
 
-  const fetchModels = useCallback((creds?: any) => {
+  const fetchModels = useCallback((creds?: { accessKeyId: string; secretAccessKey: string; sessionToken?: string; region: string } | null) => {
     fetch('/api/models', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -827,7 +835,7 @@ const App: React.FC = () => {
     }
   };
 
-  const enqueueGeneration = (
+  const enqueueGeneration = useCallback((
     type: string,
     forgeType: AppTab,
     skipHeadshotDialog = false
@@ -978,8 +986,8 @@ const App: React.FC = () => {
             });
           }
         }
-      } catch (e: any) {
-        const message = e.message || 'An unknown error occurred';
+      } catch (e: unknown) {
+        const message = caughtMessage(e, 'An unknown error occurred');
         if (message === 'AUTH_REQUIRED') {
           if (providerConfig.provider === 'aws') {
             setIsAwsDialogOpen(true);
@@ -1007,7 +1015,7 @@ const App: React.FC = () => {
       }
       })();
     });
-  };
+  }, [awsCredentials, charProfile, compConfig, providerConfig, setProfile]);
 
   const handleGen = (type: string, forgeType: AppTab) => {
     void enqueueGeneration(type, forgeType);
@@ -1178,7 +1186,7 @@ const App: React.FC = () => {
       type: completed === sequence.length ? 'success' : 'info',
       visible: true,
     });
-  }, [charProfile, setProfile, compConfig]);
+  }, [enqueueGeneration]);
 
   const runSetCanonPack = useCallback(async () => {
     const sequence: SetReferenceType[] = ['WIDE', 'MEDIUM', 'DETAIL', 'LIGHTING'];
@@ -1199,7 +1207,7 @@ const App: React.FC = () => {
       type: completed === sequence.length ? 'success' : 'info',
       visible: true,
     });
-  }, [setProfile]);
+  }, [enqueueGeneration]);
 
   const updateConsistencyReportItem = (
     id: string,
@@ -1223,8 +1231,8 @@ const App: React.FC = () => {
         timestamp: Date.now(),
       };
       setVideoClips(prev => [clip, ...prev]);
-    } catch (e: any) {
-      const message = e.message || 'Video generation failed.';
+    } catch (e: unknown) {
+      const message = caughtMessage(e, 'Video generation failed.');
       setGenState((prev) => ({ ...prev, error: message }));
       setLastFailure(message);
     } finally {
@@ -1268,7 +1276,7 @@ Make it gritty, cinematic, and specific. distinctiveFeatures should be visual id
       setCharRefs([]);
       canonFaceUrlRef.current = undefined;
       setToastState({ message: 'Character forged by selected LLM.', type: 'success', visible: true });
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.error('LLM Gen failed:', e);
       setToastState({ message: 'LLM generation failed. falling back to randomized presets.', type: 'info', visible: true });
       onRandomizeChar();
@@ -1368,8 +1376,8 @@ Make it gritty, cinematic, and specific. distinctiveFeatures should be visual id
 
   const handleCopyPrompt = useCallback((type: string, context: 'CharacterForge' | 'SetForge') => {
     const prompt = context === 'CharacterForge' 
-      ? buildCharacterPrompt(charProfile, type as any)
-      : buildSetPrompt(setProfile, type as any);
+      ? buildCharacterPrompt(charProfile, type as ReferenceType)
+      : buildSetPrompt(setProfile, type as SetReferenceType);
     handleCopyToClipboard(prompt);
   }, [charProfile, setProfile, handleCopyToClipboard]);
 
@@ -1469,7 +1477,15 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
 
       setSetProfile({
         ...setProfile,
-        ...generated,
+        name: filledStr(generated.name, setProfile.name),
+        lighting: filledStr(generated.lighting, setProfile.lighting),
+        ambiance: filledStr(generated.ambiance, setProfile.ambiance),
+        style: filledStr(generated.style, setProfile.style),
+        details: filledStr(generated.details, setProfile.details),
+        spatialInvariants: filledStr(generated.spatialInvariants, setProfile.spatialInvariants),
+        fixedLandmarks: filledStr(generated.fixedLandmarks, setProfile.fixedLandmarks),
+        forbiddenChanges: filledStr(generated.forbiddenChanges, setProfile.forbiddenChanges),
+        lightingRigLock: filledStr(generated.lightingRigLock, setProfile.lightingRigLock),
         locationType,
         id: generateId(),
         seed: generateSeed(),
@@ -1731,7 +1747,7 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
 
                <ReferenceGallery
                 images={charRefs}
-                onGenerate={(t: any) => handleGen(t, 'CharacterForge')}
+                onGenerate={(t: string) => handleGen(t, 'CharacterForge')}
                 onDelete={(id) => handleDeleteRef('CharacterForge', id)}
                 onRetry={(img) => handleRetryRef('CharacterForge', img)}
                 onCopyPrompt={(t) => handleCopyPrompt(t, 'CharacterForge')}
@@ -1762,6 +1778,7 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
             isOpen={isCanonDialogOpen}
             profile={charProfile}
             providerConfig={providerConfig}
+            awsCredentials={awsCredentials}
             onApprove={(url) => {
               canonFaceUrlRef.current = url;
               setCharProfile({ ...charProfile, canonHeadshotUrl: url });
@@ -1818,7 +1835,7 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
                     className="w-full bg-slate-950 p-2 rounded border border-slate-800 text-sm focus:border-indigo-500"
                     value={setProfile.locationType}
                     onChange={(e) =>
-                      setSetProfile({ ...setProfile, locationType: e.target.value as any })
+                      setSetProfile({ ...setProfile, locationType: e.target.value as SetProfile['locationType'] })
                     }
                   >
                     <option value="Indoor">Indoor</option>
@@ -1900,7 +1917,7 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
               </div>
                <ReferenceGallery
                 images={setRefs}
-                onGenerate={(t: any) => handleGen(t, 'SetForge')}
+                onGenerate={(t: string) => handleGen(t, 'SetForge')}
                 onDelete={(id) => handleDeleteRef('SetForge', id)}
                 onRetry={(img) => handleRetryRef('SetForge', img)}
                 onCopyPrompt={(t) => handleCopyPrompt(t, 'SetForge')}
@@ -2239,6 +2256,7 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
               seedStills={sceneSeedStills}
               onConsumeSeedStills={clearSceneSeedStills}
               canonReady={canonProgress.hasComposite}
+              awsCredentials={awsCredentials}
             />
           </div>
         )}

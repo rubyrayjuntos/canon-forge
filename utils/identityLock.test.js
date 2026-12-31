@@ -8,11 +8,14 @@ import {
   isFaceEstablishingShot,
   isFigureStudyShot,
   pickAutoLockPatch,
+  pickLockedShotReferences,
   requiresCanonFace,
   setLockReferenceUrl,
   shouldUseInitImage,
+  shouldUseLockedInitImage,
   shotAspectRatio,
   vaultAspectClass,
+  xaiReferenceInstruction,
 } from './identityLock.js';
 
 describe('identity lock', () => {
@@ -87,20 +90,169 @@ describe('identity lock', () => {
       true
     );
     assert.equal(
-      shouldUseInitImage({ provider: 'xai', forgeType: 'CharacterForge', type: 'WARDROBE' }),
+      shouldUseInitImage({ provider: 'local-llm', forgeType: 'CompositorForge', type: 'CINEMATIC_COMPOSITE' }),
       false
+    );
+  });
+
+  it('uses the xAI edit path for every locked character, composite, and keyframe shot', () => {
+    assert.equal(
+      shouldUseInitImage({ provider: 'xai', forgeType: 'CharacterForge', type: 'WARDROBE' }),
+      true
+    );
+    assert.equal(
+      shouldUseInitImage({ provider: 'xai', forgeType: 'CharacterForge', type: 'BODY_REVERSE' }),
+      true
     );
     assert.equal(
       shouldUseInitImage({ provider: 'xai', forgeType: 'CharacterForge', type: 'HEADSHOT' }),
       true
     );
     assert.equal(
-      shouldUseInitImage({ provider: 'local-llm', forgeType: 'CompositorForge', type: 'CINEMATIC_COMPOSITE' }),
+      shouldUseInitImage({ provider: 'xai', forgeType: 'CompositorForge', type: 'CINEMATIC_COMPOSITE' }),
+      true
+    );
+    assert.equal(
+      shouldUseInitImage({ provider: 'xai', forgeType: 'SceneForge', type: 'CINEMATIC_COMPOSITE' }),
+      true
+    );
+  });
+
+  it('attaches the canon face on xAI character sheets after the headshot lock', () => {
+    assert.deepEqual(
+      pickLockedShotReferences({
+        provider: 'xai',
+        forgeType: 'CharacterForge',
+        type: 'HEADSHOT',
+      }),
+      []
+    );
+    assert.deepEqual(
+      pickLockedShotReferences({
+        provider: 'xai',
+        forgeType: 'CharacterForge',
+        type: 'WARDROBE',
+        canonHeadshotUrl: 'https://face',
+      }),
+      ['https://face']
+    );
+    assert.deepEqual(
+      pickLockedShotReferences({
+        provider: 'xai',
+        forgeType: 'CharacterForge',
+        type: 'BODY_REVERSE',
+        canonHeadshotUrl: 'https://face',
+      }),
+      ['https://face']
+    );
+    assert.deepEqual(
+      pickLockedShotReferences({
+        provider: 'gemini',
+        forgeType: 'CharacterForge',
+        type: 'WARDROBE',
+        canonHeadshotUrl: 'https://face',
+      }),
+      ['https://face']
+    );
+    assert.deepEqual(
+      pickLockedShotReferences({
+        provider: 'local-sd',
+        forgeType: 'CharacterForge',
+        type: 'WARDROBE',
+        canonHeadshotUrl: 'https://face',
+      }),
+      []
+    );
+  });
+
+  it('attaches face then set still for xAI composites and keyframes', () => {
+    const setProfile = { canonWideUrl: 'https://wide', canonMediumUrl: 'https://medium' };
+    assert.deepEqual(
+      pickLockedShotReferences({
+        provider: 'xai',
+        forgeType: 'CompositorForge',
+        type: 'CINEMATIC_COMPOSITE',
+        canonHeadshotUrl: 'https://face',
+        setProfile,
+      }),
+      ['https://face', 'https://wide']
+    );
+    assert.deepEqual(
+      pickLockedShotReferences({
+        provider: 'gemini',
+        forgeType: 'CompositorForge',
+        type: 'CINEMATIC_COMPOSITE',
+        canonHeadshotUrl: 'https://face',
+        setProfile,
+      }),
+      ['https://face', 'https://wide']
+    );
+    assert.deepEqual(
+      pickLockedShotReferences({
+        provider: 'xai',
+        forgeType: 'SceneForge',
+        canonHeadshotUrl: 'https://face',
+        setProfile,
+      }),
+      ['https://face', 'https://wide']
+    );
+    assert.deepEqual(
+      pickLockedShotReferences({
+        provider: 'gemini',
+        forgeType: 'SceneForge',
+        canonHeadshotUrl: 'https://face',
+        setProfile,
+      }),
+      ['https://face']
+    );
+    assert.equal(
+      shouldUseLockedInitImage({
+        provider: 'gemini',
+        forgeType: 'SceneForge',
+        referenceImages: ['https://face'],
+      }),
       false
     );
     assert.equal(
-      shouldUseInitImage({ provider: 'xai', forgeType: 'CompositorForge', type: 'CINEMATIC_COMPOSITE' }),
-      false
+      shouldUseLockedInitImage({
+        provider: 'xai',
+        forgeType: 'SceneForge',
+        referenceImages: ['https://face', 'https://wide'],
+      }),
+      true
+    );
+  });
+
+  it('uses an uploaded photo as the headshot reference except on Venice', () => {
+    assert.deepEqual(
+      pickLockedShotReferences({
+        provider: 'xai',
+        forgeType: 'CharacterForge',
+        type: 'HEADSHOT',
+        uploadedPhoto: 'data:image/jpeg;base64,abc',
+      }),
+      ['data:image/jpeg;base64,abc']
+    );
+    assert.deepEqual(
+      pickLockedShotReferences({
+        provider: 'venice',
+        forgeType: 'CharacterForge',
+        type: 'HEADSHOT',
+        uploadedPhoto: 'data:image/jpeg;base64,abc',
+      }),
+      []
+    );
+  });
+
+  it('names xAI multi-reference slots in prompt order', () => {
+    assert.equal(xaiReferenceInstruction(['https://face']), '');
+    assert.match(
+      xaiReferenceInstruction(['https://face', 'https://wide'], { hasFace: true, hasSet: true }),
+      /<IMAGE_0> is the canon face/
+    );
+    assert.match(
+      xaiReferenceInstruction(['https://face', 'https://wide'], { hasFace: true, hasSet: true }),
+      /<IMAGE_1> is the locked set still/
     );
   });
 

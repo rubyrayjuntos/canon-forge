@@ -4,10 +4,20 @@ import { AESTHETIC_PROMPT_CORE, CHARACTER_TEMPLATES, SET_TEMPLATES } from "../co
 import {
   buildCharacterIdentityBlock,
   HEADSHOT_NEGATIVE_CONSTRAINTS,
+  pickLockedShotReferences,
   setLockReferenceUrl,
   shouldUseInitImage,
+  shouldUseLockedInitImage,
   shotAspectRatio,
+  xaiReferenceInstruction,
 } from "../utils/identityLock.js";
+
+export interface AwsCredentials {
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken?: string;
+  region: string;
+}
 
 interface GenerationResult {
   url: string;
@@ -31,7 +41,7 @@ const DEFAULT_CHARACTER_NEGATIVE_CONSTRAINTS = [
   'plastic skin',
 ].join(', ');
 
-function filled(value: any, fallback: string): string {
+function filled(value: unknown, fallback: string): string {
   if (value === null || value === undefined) return fallback;
   const s = String(value).trim();
   return s ? s : fallback;
@@ -63,7 +73,7 @@ async function callGemini(
   seed: number,
   aspectRatio: "1:1" | "3:4" | "4:3" | "9:16" | "16:9" = "16:9",
   referenceImage?: string,
-  awsCredentials?: any,
+  awsCredentials?: AwsCredentials | null,
   options?: { useInitImage?: boolean; referenceImages?: string[]; provider?: ProviderConfig['provider']; model?: string }
 ): Promise<GenerationResult> {
   try {
@@ -90,21 +100,22 @@ async function callGemini(
       throw new Error(data?.error || 'GENERATION_FAILED');
     }
     return data as GenerationResult;
-  } catch (error: any) {
-    if (error.message === 'AUTH_REQUIRED') throw new Error('AUTH_REQUIRED');
-    if (error.message === 'KEY_LEAKED')
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : '';
+    if (message === 'AUTH_REQUIRED') throw new Error('AUTH_REQUIRED');
+    if (message === 'KEY_LEAKED')
       throw new Error('Gemini API key was reported as leaked. Replace GEMINI_API_KEY in .env.');
-    if (error.message === 'INSUFFICIENT_BALANCE')
+    if (message === 'INSUFFICIENT_BALANCE')
       throw new Error('Venice has no remaining credits. Top up at venice.ai/settings/api.');
-    if (error.message === 'TIMEOUT')
+    if (message === 'TIMEOUT')
       throw new Error('Generation timed out. Please try again.');
-    if (error.message === 'MODEL_UNAVAILABLE')
+    if (message === 'MODEL_UNAVAILABLE')
       throw new Error('Model is busy right now. Please try again in a moment.');
-    if (error.message === 'RATE_LIMITED')
+    if (message === 'RATE_LIMITED')
       throw new Error('Rate limit reached. Please wait a minute and try again.');
-    if (error.message === 'SAFETY_BLOCK')
+    if (message === 'SAFETY_BLOCK')
       throw new Error('The selected provider rejected this image request.');
-    if (error.message === 'NO_RESULT' || error.message === 'NO_IMAGE_DATA')
+    if (message === 'NO_RESULT' || message === 'NO_IMAGE_DATA')
       throw new Error('No image returned. Please try again.');
     throw error;
   }
@@ -157,27 +168,35 @@ export function buildCharacterPrompt(
 export async function generateCharacterImage(
   profile: CharacterProfile,
   type: ReferenceType,
-  awsCredentials?: any,
+  awsCredentials?: AwsCredentials | null,
   providerOverride?: Partial<ProviderConfig>
 ): Promise<GenerationResult> {
-  const faceRef = type === 'HEADSHOT' && !profile.canonHeadshotUrl ? undefined : profile.canonHeadshotUrl;
   const provider = providerOverride?.provider || activeProviderConfig.provider;
-  const useInit = Boolean(faceRef) && shouldUseInitImage({
+  const referenceImages = pickLockedShotReferences({
     provider,
     forgeType: 'CharacterForge',
     type,
+    canonHeadshotUrl: profile.canonHeadshotUrl,
   });
-  const attachFace = Boolean(faceRef) && (provider === 'gemini' || useInit);
+  const faceUrl = profile.canonHeadshotUrl;
+  const attachFace = Boolean(faceUrl && referenceImages.includes(faceUrl));
+  const useInit = shouldUseLockedInitImage({
+    provider,
+    forgeType: 'CharacterForge',
+    type,
+    referenceImages,
+  });
   const prompt = buildCharacterPrompt(profile, type, { attachFace });
   return callGemini(
     prompt,
     profile.seed,
     shotAspectRatio(type) as "1:1" | "3:4" | "4:3" | "9:16" | "16:9",
-    attachFace ? faceRef : undefined,
+    referenceImages[0],
     awsCredentials,
     {
       provider,
       model: providerOverride?.model,
+      referenceImages,
       useInitImage: useInit,
     }
   );
@@ -186,7 +205,7 @@ export async function generateCharacterImage(
 export async function generateSetImage(
   profile: SetProfile,
   type: SetReferenceType,
-  awsCredentials?: any
+  awsCredentials?: AwsCredentials | null
 ): Promise<GenerationResult> {
   const prompt = buildSetPrompt(profile, type);
   const setRef = setLockReferenceUrl(profile, type);
@@ -242,15 +261,24 @@ export async function generateCompositeImage(
   char: CharacterProfile,
   set: SetProfile,
   config: CompositeConfig,
-  awsCredentials?: any
+  awsCredentials?: AwsCredentials | null
 ): Promise<GenerationResult> {
   const provider = activeProviderConfig.provider;
-  const useInit = Boolean(char.canonHeadshotUrl) && shouldUseInitImage({
+  const referenceImages = pickLockedShotReferences({
     provider,
     forgeType: 'CompositorForge',
     type: 'CINEMATIC_COMPOSITE',
+    canonHeadshotUrl: char.canonHeadshotUrl,
+    setProfile: set,
   });
-  const attachFace = Boolean(char.canonHeadshotUrl) && (provider === 'gemini' || useInit);
+  const faceUrl = char.canonHeadshotUrl;
+  const attachFace = Boolean(faceUrl && referenceImages.includes(faceUrl));
+  const useInit = shouldUseLockedInitImage({
+    provider,
+    forgeType: 'CompositorForge',
+    type: 'CINEMATIC_COMPOSITE',
+    referenceImages,
+  });
   const identityBlock = buildCharacterIdentityBlock(char, {
     hasFaceReference: attachFace,
   });
@@ -305,17 +333,15 @@ export async function generateCompositeImage(
     Landmark Lock (LOCKED): ${landmarkLock}
     ${attachFace ? 'Character face is locked to the attached canon headshot.' : ''}
     ${set.canonWideUrl || set.canonMediumUrl ? 'Environment is locked to established wide/medium coverage. Match architecture, materials, and lighting.' : ''}
+    ${provider === 'xai' ? xaiReferenceInstruction(referenceImages, { hasFace: attachFace, hasSet: Boolean(set.canonWideUrl || set.canonMediumUrl) && referenceImages.length > (attachFace ? 1 : 0) }) : ''}
 
     Integration Logic: Place the character physically in the environment. Match local lighting, shadows, and color bounce from the ${setLighting}.
     Atmospheric depth should match the ${setAmbiance}.
 
     Style: ${compositionStyle}.`.trim();
 
-  const setLock = set.canonWideUrl || set.canonMediumUrl;
-  return callGemini(prompt, char.seed, "16:9", attachFace ? char.canonHeadshotUrl : undefined, awsCredentials, {
-    referenceImages: [attachFace ? char.canonHeadshotUrl : undefined, setLock].filter(
-      (url): url is string => Boolean(url)
-    ),
+  return callGemini(prompt, char.seed, "16:9", referenceImages[0], awsCredentials, {
+    referenceImages,
     useInitImage: useInit,
   });
 }

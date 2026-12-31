@@ -114,14 +114,114 @@ export function setLockReferenceUrl(profile, type) {
   return profile.canonWideUrl || profile.canonMediumUrl || undefined;
 }
 
+export const XAI_MAX_REFERENCE_IMAGES = 5;
+
 export function shouldUseInitImage({ provider, forgeType, type }) {
   if (provider === 'venice' || provider === 'aws') return false;
-  if (provider === 'xai' || provider === 'local-llm' || provider === 'local-sd') {
+  // grok-imagine-image uses /v1/images/edits for identity lock on every locked shot.
+  if (provider === 'xai') return true;
+  if (provider === 'local-llm' || provider === 'local-sd') {
     if (forgeType === 'SetForge') return true;
     if (forgeType === 'CompositorForge') return false;
     return type === 'HEADSHOT' || type === 'EXPRESSION';
   }
   return true;
+}
+
+function uniqueUrls(urls) {
+  const seen = new Set();
+  const list = [];
+  for (const url of urls) {
+    if (typeof url !== 'string' || !url || seen.has(url)) continue;
+    seen.add(url);
+    list.push(url);
+  }
+  return list;
+}
+
+export function lockedSetStillUrl(profile) {
+  if (!profile) return undefined;
+  return profile.canonWideUrl || profile.canonMediumUrl || undefined;
+}
+
+/**
+ * Reference stills to attach for a locked shot.
+ * xAI grok-imagine-image accepts up to 5 images on /v1/images/edits.
+ * Character sheets send the canon face. Composites and keyframes send face then set still.
+ * Gemini compositor keeps face + set; Gemini keyframes keep face only.
+ */
+export function pickLockedShotReferences({
+  provider,
+  forgeType,
+  type,
+  canonHeadshotUrl,
+  setProfile,
+  uploadedPhoto,
+} = {}) {
+  if (provider === 'venice' || provider === 'aws') return [];
+
+  if (uploadedPhoto) {
+    return uniqueUrls([uploadedPhoto]).slice(0, XAI_MAX_REFERENCE_IMAGES);
+  }
+
+  if (forgeType === 'CharacterForge') {
+    const establishingHeadshot = type === 'HEADSHOT' && !canonHeadshotUrl;
+    if (establishingHeadshot || !canonHeadshotUrl) return [];
+    const useInit = shouldUseInitImage({ provider, forgeType, type });
+    if (provider === 'gemini' || provider === 'xai' || useInit) {
+      return [canonHeadshotUrl];
+    }
+    return [];
+  }
+
+  if (forgeType === 'SetForge') {
+    const setRef = setLockReferenceUrl(setProfile, type);
+    return setRef ? [setRef] : [];
+  }
+
+  const face = canonHeadshotUrl || undefined;
+  const setStill = lockedSetStillUrl(setProfile);
+
+  if (forgeType === 'CompositorForge') {
+    const useInit = Boolean(face) && shouldUseInitImage({
+      provider,
+      forgeType,
+      type: type || 'CINEMATIC_COMPOSITE',
+    });
+    const attachFace = Boolean(face) && (provider === 'gemini' || provider === 'xai' || useInit);
+    const refs = [];
+    if (attachFace) refs.push(face);
+    if ((provider === 'gemini' || provider === 'xai') && setStill) refs.push(setStill);
+    return uniqueUrls(refs).slice(0, XAI_MAX_REFERENCE_IMAGES);
+  }
+
+  if (forgeType === 'SceneForge') {
+    if (provider === 'gemini') return face ? [face] : [];
+    if (provider === 'xai') {
+      return uniqueUrls([face, setStill]).slice(0, XAI_MAX_REFERENCE_IMAGES);
+    }
+    return [];
+  }
+
+  return [];
+}
+
+export function shouldUseLockedInitImage({ provider, forgeType, type, referenceImages }) {
+  if (!Array.isArray(referenceImages) || referenceImages.length === 0) return false;
+  if (provider === 'gemini' && forgeType === 'SceneForge') return false;
+  if (provider === 'xai') return true;
+  return shouldUseInitImage({ provider, forgeType, type });
+}
+
+export function xaiReferenceInstruction(referenceImages, { hasFace, hasSet } = {}) {
+  if (!Array.isArray(referenceImages) || referenceImages.length < 2) return '';
+  const parts = ['Reference images are attached in order.'];
+  if (hasFace) parts.push('<IMAGE_0> is the canon face. Reproduce this exact person.');
+  if (hasSet) {
+    const setIndex = hasFace ? 1 : 0;
+    parts.push(`<IMAGE_${setIndex}> is the locked set still. Match architecture, materials, and lighting.`);
+  }
+  return parts.join(' ');
 }
 
 export function pickAutoLockPatch(forgeType, type, url) {

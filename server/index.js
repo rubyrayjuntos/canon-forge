@@ -470,12 +470,15 @@ app.post('/api/generate', async (req, res) => {
     if (provider === 'xai') {
       if (!XAI_API_KEY) return res.status(401).json({ error: 'AUTH_REQUIRED' });
 
-      const isEdit = Boolean(primaryRef) && useInitImage;
+      // Use the edit/reference path whenever locked stills are present.
+      // useInitImage remains a client hint; missing it must not drop the canon face.
+      const isEdit = refs.length > 0;
       const xaiBody = buildXaiImageBody({
         model: model || XAI_IMAGE_MODEL,
         prompt,
         aspectRatio: ratio,
         referenceImage: isEdit ? primaryRef : undefined,
+        referenceImages: isEdit ? refs : undefined,
       });
 
       const xaiRes = await Promise.race([
