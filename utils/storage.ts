@@ -1,5 +1,17 @@
 import { CharacterProfile, SetProfile } from '../types';
 import { normalizeCharacterUndergarments } from './undergarments.js';
+import { withAdjustedCharacterSeed } from './veniceSeed.js';
+
+function persistAdjustedCharacters(characters: CharacterProfile[]): CharacterProfile[] {
+  let changed = false;
+  const next = characters.map((profile) => {
+    const adjusted = withAdjustedCharacterSeed(profile);
+    if (adjusted !== profile) changed = true;
+    return adjusted;
+  });
+  if (changed) saveCharacters(next);
+  return next;
+}
 
 const PERSONAL_STARTER_KEY = 'personal_starter_char';
 
@@ -41,8 +53,10 @@ export function saveToStorage<T>(key: string, value: T): boolean {
  * @returns Array of saved character profiles
  */
 export function loadSavedCharacters(): CharacterProfile[] {
-  return loadFromStorage<CharacterProfile[]>('saved_chars', []).map((profile) =>
-    normalizeCharacterUndergarments(profile)
+  return persistAdjustedCharacters(
+    loadFromStorage<CharacterProfile[]>('saved_chars', []).map((profile) =>
+      normalizeCharacterUndergarments(profile)
+    )
   );
 }
 
@@ -60,7 +74,10 @@ export function loadSavedSets(): SetProfile[] {
  * @returns true if save was successful, false otherwise
  */
 export function saveCharacters(characters: CharacterProfile[]): boolean {
-  return saveToStorage('saved_chars', characters);
+  return saveToStorage(
+    'saved_chars',
+    characters.map((profile) => withAdjustedCharacterSeed(profile))
+  );
 }
 
 /**
@@ -78,7 +95,12 @@ export function saveSets(sets: SetProfile[]): boolean {
  */
 export function loadPersonalStarter(): CharacterProfile | null {
   const profile = loadFromStorage<CharacterProfile | null>(PERSONAL_STARTER_KEY, null);
-  return profile ? normalizeCharacterUndergarments(profile) : null;
+  if (!profile) return null;
+  const adjusted = withAdjustedCharacterSeed(normalizeCharacterUndergarments(profile));
+  if (adjusted !== profile && adjusted.seed !== profile.seed) {
+    savePersonalStarter(adjusted);
+  }
+  return adjusted;
 }
 
 /**
@@ -87,5 +109,5 @@ export function loadPersonalStarter(): CharacterProfile | null {
  * @returns true if save was successful, false otherwise
  */
 export function savePersonalStarter(profile: CharacterProfile): boolean {
-  return saveToStorage(PERSONAL_STARTER_KEY, profile);
+  return saveToStorage(PERSONAL_STARTER_KEY, withAdjustedCharacterSeed(profile));
 }

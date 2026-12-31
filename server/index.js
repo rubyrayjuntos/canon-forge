@@ -19,6 +19,13 @@ import {
   resolveTextProvider,
 } from './textGen.js';
 import { applyEnv, watchEnv } from './env.js';
+import { adjustCharacterSeed } from '../utils/veniceSeed.js';
+import {
+  fitVenicePrompt,
+  formatVeniceImageError,
+  rememberVenicePromptLimits,
+  VENICE_DEFAULT_PROMPT_LIMIT,
+} from './veniceImage.js';
 
 applyEnv();
 
@@ -68,6 +75,22 @@ let XAI_API_KEY = process.env.XAI_API_KEY;
 const XAI_TEXT_MODEL = process.env.XAI_TEXT_MODEL || 'grok-3';
 const GEMINI_TEXT_MODEL = process.env.GEMINI_TEXT_MODEL || 'gemini-2.5-flash';
 const VENICE_TEXT_MODEL = process.env.VENICE_TEXT_MODEL || 'llama-3.3-70b';
+const venicePromptLimits = new Map();
+
+async function resolveVenicePromptLimit(modelId, veniceKey) {
+  if (modelId && venicePromptLimits.has(modelId)) {
+    return venicePromptLimits.get(modelId);
+  }
+  try {
+    const headers = veniceKey ? { Authorization: `Bearer ${veniceKey}` } : {};
+    const r = await fetch(`${VENICE_API_BASE}/models?type=image`, { headers });
+    const data = await r.json();
+    rememberVenicePromptLimits(data.data || [], venicePromptLimits);
+  } catch (e) {
+    console.warn('[venice] prompt limit lookup failed:', e.message);
+  }
+  return (modelId && venicePromptLimits.get(modelId)) || VENICE_DEFAULT_PROMPT_LIMIT;
+}
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'llama3';
 
 let bedrockRuntimeClient;
@@ -251,6 +274,7 @@ app.post('/api/models', async (req, res) => {
         headers: { Authorization: `Bearer ${veniceKey}` },
       });
       const data = await r.json();
+      rememberVenicePromptLimits(data.data || [], venicePromptLimits);
       result.venice = (data.data || []).map(m => ({ id: m.id, name: m.id }));
     } catch (e) {
       console.warn('[models] venice fetch failed:', e.message);
@@ -574,18 +598,22 @@ app.post('/api/generate', async (req, res) => {
       if (!veniceKey) return res.status(401).json({ error: 'AUTH_REQUIRED' });
 
       const { width, height } = VENICE_ASPECT_RATIO_MAP[ratio] || VENICE_ASPECT_RATIO_MAP['16:9'];
+      const veniceModel = model || 'flux-dev-uncensored';
+      const promptLimit = await resolveVenicePromptLimit(veniceModel, veniceKey);
+      const venicePrompt = fitVenicePrompt(prompt, promptLimit);
+      const veniceSeed = adjustCharacterSeed(seed);
       const veniceRes = await Promise.race([
         fetch(`${VENICE_API_BASE}/image/generate`, {
           method: 'POST',
           headers: { Authorization: `Bearer ${veniceKey}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            model: model || 'flux-dev-uncensored',
-            prompt,
+            model: veniceModel,
+            prompt: venicePrompt,
             width,
             height,
             steps: 28,
             cfg_scale: 7,
-            seed: safeSeed,
+            seed: veniceSeed,
             safe_mode: false,
             return_binary: false,
           }),
@@ -599,7 +627,7 @@ app.post('/api/generate', async (req, res) => {
         if (veniceRes.status === 401 || veniceRes.status === 403) return res.status(401).json({ error: 'AUTH_REQUIRED' });
         if (veniceRes.status === 402) return res.status(402).json({ error: 'INSUFFICIENT_BALANCE' });
         if (veniceRes.status === 429) return res.status(429).json({ error: 'RATE_LIMITED' });
-        return res.status(502).json({ error: 'NO_IMAGE_DATA' });
+        return res.status(502).json({ error: formatVeniceImageError(veniceData) });
       }
       // Venice returns OpenAI-compatible format: data[0].b64_json
       // or sometimes images[0] directly
@@ -608,7 +636,7 @@ app.post('/api/generate', async (req, res) => {
         ?? veniceData?.data?.[0]?.url;
       if (!b64) {
         console.error('[venice] unexpected response shape:', JSON.stringify(veniceData).slice(0, 300));
-        return res.status(502).json({ error: 'NO_IMAGE_DATA' });
+        return res.status(502).json({ error: formatVeniceImageError(veniceData) });
       }
       // If it's already a URL (not base64), return directly
       const url = b64.startsWith('http') ? b64 : `data:image/png;base64,${b64}`;
