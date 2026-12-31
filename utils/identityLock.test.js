@@ -271,10 +271,75 @@ describe('identity lock', () => {
     assert.doesNotMatch(block, /FACE REFERENCE IMAGE IS ATTACHED/);
   });
 
+  it('omits signature wardrobe from figure-study identity blocks, including the default fallback', () => {
+    const withWardrobe = buildCharacterIdentityBlock(
+      {
+        name: 'Rook Vale',
+        wardrobe: 'open shirt, optional boxer-briefs',
+      },
+      { shotType: 'BODY_NUDE_FRONT', hasFaceReference: false }
+    );
+    assert.doesNotMatch(withWardrobe, /Signature wardrobe/);
+    assert.doesNotMatch(withWardrobe, /boxer-briefs/);
+    assert.match(withWardrobe, /Styling DNA:/);
+
+    const withDefaultWardrobe = buildCharacterIdentityBlock(
+      { name: 'Rook Vale' },
+      { shotType: 'BODY_NUDE_THREE_QUARTER', hasFaceReference: false }
+    );
+    assert.doesNotMatch(withDefaultWardrobe, /Signature wardrobe/);
+    assert.doesNotMatch(withDefaultWardrobe, /weathered dark jacket/);
+    assert.doesNotMatch(withDefaultWardrobe, /charcoal tee/);
+    assert.doesNotMatch(withDefaultWardrobe, /utilitarian trousers/);
+    assert.doesNotMatch(withDefaultWardrobe, /worn boots/);
+
+    const wardrobeShot = buildCharacterIdentityBlock(
+      { name: 'Rook Vale' },
+      { shotType: 'WARDROBE', hasFaceReference: false }
+    );
+    assert.match(wardrobeShot, /Signature wardrobe/);
+    assert.match(wardrobeShot, /weathered dark jacket/);
+  });
+
   it('recognizes figure-study shot types without adding provider policy', () => {
     assert.equal(isFigureStudyShot('BODY_NUDE_FRONT'), true);
     assert.equal(isFigureStudyShot('BODY_REVERSE'), false);
     assert.equal(isFigureStudyShot('WARDROBE'), false);
+  });
+
+  it('does not attach the canon headshot as a reference for figure-study shots', () => {
+    for (const provider of ['xai', 'gemini', 'local-sd', 'local-llm', 'venice', 'aws']) {
+      for (const type of ['BODY_NUDE_FRONT', 'BODY_NUDE_THREE_QUARTER', 'BODY_NUDE_PROFILE', 'BODY_NUDE_BACK']) {
+        assert.deepEqual(
+          pickLockedShotReferences({
+            provider,
+            forgeType: 'CharacterForge',
+            type,
+            canonHeadshotUrl: 'https://face',
+          }),
+          []
+        );
+      }
+    }
+
+    assert.deepEqual(
+      pickLockedShotReferences({
+        provider: 'xai',
+        forgeType: 'CharacterForge',
+        type: 'WARDROBE',
+        canonHeadshotUrl: 'https://face',
+      }),
+      ['https://face']
+    );
+    assert.deepEqual(
+      pickLockedShotReferences({
+        provider: 'gemini',
+        forgeType: 'CharacterForge',
+        type: 'BODY_REVERSE',
+        canonHeadshotUrl: 'https://face',
+      }),
+      ['https://face']
+    );
   });
 
   it('uses portrait frames for wardrobe and body shots', () => {

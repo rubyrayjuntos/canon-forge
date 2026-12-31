@@ -1757,15 +1757,15 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
                 lockLabel="Lock as canon face"
                 disableGenerate={activeImageRenders >= MAX_CONCURRENT_IMAGE_RENDERS}
                 activeCount={activeImageRenders}
-                primaryTypes={charProfile.canonHeadshotUrl ? ['HEADSHOT', 'WARDROBE', 'BODY_REVERSE'] : ['HEADSHOT']}
+                primaryTypes={charProfile.canonHeadshotUrl ? ['HEADSHOT', 'WARDROBE', 'BODY_REVERSE', 'BODY_NUDE_FRONT', 'BODY_NUDE_THREE_QUARTER', 'BODY_NUDE_PROFILE', 'BODY_NUDE_BACK'] : ['HEADSHOT', 'BODY_NUDE_FRONT', 'BODY_NUDE_THREE_QUARTER', 'BODY_NUDE_PROFILE', 'BODY_NUDE_BACK']}
                 emptyHint="Generate a headshot. The first successful one locks this face."
                 types={[
                   { type: 'HEADSHOT', label: 'Headshot', icon: 'fa-user-circle' },
                   { type: 'BODY_REVERSE', label: 'Anatomy sheet', icon: 'fa-street-view' },
-                  { type: 'BODY_NUDE_FRONT', label: 'Figure front', icon: 'fa-person' },
-                  { type: 'BODY_NUDE_THREE_QUARTER', label: 'Figure 3/4', icon: 'fa-person-rays' },
-                  { type: 'BODY_NUDE_PROFILE', label: 'Figure profile', icon: 'fa-person-half-dress' },
-                  { type: 'BODY_NUDE_BACK', label: 'Figure back', icon: 'fa-person-walking' },
+                  { type: 'BODY_NUDE_FRONT', label: 'Nude Front', icon: 'fa-person' },
+                  { type: 'BODY_NUDE_THREE_QUARTER', label: 'Nude 3/4', icon: 'fa-person-rays' },
+                  { type: 'BODY_NUDE_PROFILE', label: 'Nude Profile', icon: 'fa-person-half-dress' },
+                  { type: 'BODY_NUDE_BACK', label: 'Nude Back', icon: 'fa-person-walking' },
                   { type: 'NEUTRAL_SHEET', label: 'Neutral Studio', icon: 'fa-table-cells' },
                   { type: 'WARDROBE', label: 'Wardrobe', icon: 'fa-shirt' },
                   { type: 'ACTION', label: 'Action Pose', icon: 'fa-person-running' },
