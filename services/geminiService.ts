@@ -12,6 +12,7 @@ import {
   xaiReferenceInstruction,
 } from "../utils/identityLock.js";
 import { apiFetch } from "../utils/api";
+import { museReferenceInstruction } from "./canonPack.js";
 
 interface GenerationResult {
   url: string;
@@ -52,7 +53,7 @@ function buildUndergarmentLine(profile: CharacterProfile): string {
 }
 
 export interface ProviderConfig {
-  provider: 'gemini' | 'venice' | 'aws' | 'xai' | 'local-llm';
+  provider: 'gemini' | 'venice' | 'aws' | 'xai' | 'muse' | 'local-llm';
   model: string;
 }
 
@@ -75,11 +76,15 @@ async function callGemini(
     const refs = [referenceImage, ...(options?.referenceImages || [])].filter(
       (url): url is string => Boolean(url)
     );
+    const musePrompt =
+      provider === 'muse' && refs.length > 0 && !prompt.includes('@Image1')
+        ? `${museReferenceInstruction(refs)}\n${prompt}`
+        : prompt;
     const response = await apiFetch('/api/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        prompt, seed, aspectRatio,
+        prompt: musePrompt, seed, aspectRatio,
         provider: provider === 'local-llm' ? 'local-sd' : provider,
         model,
         referenceImage: refs[0],

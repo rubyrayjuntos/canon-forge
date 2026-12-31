@@ -122,7 +122,7 @@ export const XAI_MAX_REFERENCE_IMAGES = 5;
 export function shouldUseInitImage({ provider, forgeType, type }) {
   if (provider === 'venice' || provider === 'aws') return false;
   // grok-imagine-image uses /v1/images/edits for identity lock on every locked shot.
-  if (provider === 'xai') return true;
+  if (provider === 'xai' || provider === 'muse') return true;
   if (provider === 'local-llm' || provider === 'local-sd') {
     if (forgeType === 'SetForge') return true;
     if (forgeType === 'CompositorForge') return false;
@@ -172,7 +172,7 @@ export function pickLockedShotReferences({
     if (establishingHeadshot || !canonHeadshotUrl) return [];
     if (isFigureStudyShot(type)) return [];
     const useInit = shouldUseInitImage({ provider, forgeType, type });
-    if (provider === 'gemini' || provider === 'xai' || useInit) {
+    if (provider === 'gemini' || provider === 'xai' || provider === 'muse' || useInit) {
       return [canonHeadshotUrl];
     }
     return [];
@@ -192,17 +192,21 @@ export function pickLockedShotReferences({
       forgeType,
       type: type || 'CINEMATIC_COMPOSITE',
     });
-    const attachFace = Boolean(face) && (provider === 'gemini' || provider === 'xai' || useInit);
+    const attachFace = Boolean(face) && (provider === 'gemini' || provider === 'xai' || provider === 'muse' || useInit);
     const refs = [];
     if (attachFace) refs.push(face);
-    if ((provider === 'gemini' || provider === 'xai') && setStill) refs.push(setStill);
-    return uniqueUrls(refs).slice(0, XAI_MAX_REFERENCE_IMAGES);
+    if ((provider === 'gemini' || provider === 'xai' || provider === 'muse') && setStill) refs.push(setStill);
+    const maxRefs = provider === 'muse' ? 10 : XAI_MAX_REFERENCE_IMAGES;
+    return uniqueUrls(refs).slice(0, maxRefs);
   }
 
   if (forgeType === 'SceneForge') {
     if (provider === 'gemini') return face ? [face] : [];
     if (provider === 'xai') {
       return uniqueUrls([face, setStill]).slice(0, XAI_MAX_REFERENCE_IMAGES);
+    }
+    if (provider === 'muse') {
+      return uniqueUrls([face, setStill]).slice(0, 10);
     }
     return [];
   }
@@ -213,7 +217,7 @@ export function pickLockedShotReferences({
 export function shouldUseLockedInitImage({ provider, forgeType, type, referenceImages }) {
   if (!Array.isArray(referenceImages) || referenceImages.length === 0) return false;
   if (provider === 'gemini' && forgeType === 'SceneForge') return false;
-  if (provider === 'xai') return true;
+  if (provider === 'xai' || provider === 'muse') return true;
   return shouldUseInitImage({ provider, forgeType, type });
 }
 

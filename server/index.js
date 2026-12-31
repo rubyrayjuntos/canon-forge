@@ -18,6 +18,15 @@ import {
   resolveTextModel,
   resolveTextProvider,
 } from './textGen.js';
+import {
+  buildMuseImageRequest,
+  mapMuseError,
+  MUSE_IMAGE_MODEL,
+  normalizeMuseImageUrl,
+  pollMuseVideoJob,
+} from './muse.js';
+import { assembleCanonPack } from '../services/canonPack.js';
+import { buildCanonPackZip } from './canonPackZip.js';
 import { applyEnv, watchEnv } from './env.js';
 import {
   getKeyStatuses,
@@ -34,8 +43,10 @@ import {
   createAuthMiddleware,
   createCsrfMiddleware,
   createSessionToken,
+  canonPackRateLimiter,
   generateRateLimiter,
   maxPromptLength,
+  museVideoRateLimiter,
   passwordRequired,
   readSession,
   referenceToBase64,
@@ -88,6 +99,12 @@ const AWS_IMAGE_MODELS = (process.env.AWS_BEDROCK_IMAGE_MODEL_IDS || 'amazon.tit
   .map((m) => m.trim())
   .filter(Boolean);
 const XAI_IMAGE_MODEL = process.env.XAI_IMAGE_MODEL || 'grok-imagine-image';
+const MUSE_VIDEO_TIMEOUT_MS = process.env.MUSE_VIDEO_TIMEOUT_MS
+  ? Number(process.env.MUSE_VIDEO_TIMEOUT_MS)
+  : 360000;
+const MUSE_VIDEO_POLL_INTERVAL_MS = process.env.MUSE_VIDEO_POLL_INTERVAL_MS
+  ? Number(process.env.MUSE_VIDEO_POLL_INTERVAL_MS)
+  : 12000;
 const XAI_IMAGE_MODELS = (process.env.XAI_IMAGE_MODELS || XAI_IMAGE_MODEL)
   .split(',')
   .map((m) => m.trim())
@@ -129,6 +146,21 @@ function decodeBody(body) {
     return body.transformToString();
   }
   return String(body);
+}
+
+async function refsToDataUrls(refs) {
+  const out = [];
+  for (const ref of refs) {
+    if (typeof ref !== 'string' || !ref) continue;
+    if (ref.startsWith('data:')) {
+      out.push(ref);
+      continue;
+    }
+    const b64 = await referenceToBase64(ref);
+    if (!b64) continue;
+    out.push(ref.startsWith('https://') ? `data:image/jpeg;base64,${b64}` : ref);
+  }
+  return out;
 }
 
 async function generateAwsBedrockImage({ modelId, prompt, width, height, safeSeed }) {
@@ -290,7 +322,7 @@ app.post('/api/models', async (req, res) => {
   const hasAwsRuntimeAuth = Boolean(
     awsCreds || process.env.AWS_PROFILE || process.env.AWS_WEB_IDENTITY_TOKEN_FILE || process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI || process.env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI || process.env.AWS_EC2_METADATA_DISABLED === 'false'
   );
-  const result = { gemini: [], venice: [], aws: [], xai: [] };
+  const result = { gemini: [], venice: [], aws: [], xai: [], muse: [] };
 
   if (geminiKey) {
     try {
@@ -370,6 +402,8 @@ app.post('/api/models', async (req, res) => {
     result.xai = XAI_IMAGE_MODELS.map((id) => ({ id, name: id }));
   }
 
+  result.muse = [{ id: MUSE_IMAGE_MODEL, name: 'Muse Image 2' }];
+
   return res.json(result);
 });
 
@@ -412,6 +446,7 @@ app.get('/api/health', async (_req, res) => {
       xai: { configured: Boolean(resolveProviderKey('xai')), note: 'Imagine for images, Grok for text' },
       venice: { configured: Boolean(resolveProviderKey('venice')) },
       gemini: { configured: Boolean(resolveProviderKey('gemini')), note: 'Also used for video' },
+      muse: { configured: Boolean(resolveProviderKey('meta')), note: 'Muse Image 2 and Muse Video 2' },
       aws: { configured: Boolean(resolveAwsCredentials()) },
       'local-llm': { configured: true, available: ollama },
       'local-sd': { available: localSd },
@@ -579,6 +614,47 @@ app.post('/api/generate', generateRateLimiter(), async (req, res) => {
       }
 
       const url = normalizeXaiImageUrl(xaiData);
+      if (!url) return res.status(502).json({ error: 'NO_IMAGE_DATA' });
+      return res.json({ url, prompt });
+    }
+
+    // --- Meta Muse Image 2 ---
+    if (provider === 'muse') {
+      const metaKey = resolveProviderKey('meta');
+      if (!metaKey) return res.status(401).json({ error: 'AUTH_REQUIRED' });
+
+      const museRefs = await refsToDataUrls(refs);
+      const museRequest = buildMuseImageRequest({
+        model: model || MUSE_IMAGE_MODEL,
+        prompt,
+        aspectRatio: ratio,
+        referenceImages: museRefs,
+      });
+
+      const museRes = await Promise.race([
+        fetch(museRequest.url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${metaKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(museRequest.body),
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), REQUEST_TIMEOUT_MS)),
+      ]);
+
+      const museData = await museRes.json();
+      if (!museRes.ok) {
+        const mapped = mapMuseError({
+          status: museRes.status,
+          code: museData?.error?.code || museData?.code,
+          message: museData?.error?.message || museData?.message,
+        });
+        console.error('[muse] API error:', JSON.stringify(museData).slice(0, 500));
+        return res.status(mapped.status).json({ error: mapped.error });
+      }
+
+      const url = normalizeMuseImageUrl(museData);
       if (!url) return res.status(502).json({ error: 'NO_IMAGE_DATA' });
       return res.json({ url, prompt });
     }
@@ -848,6 +924,78 @@ app.post('/api/generate-video', videoRateLimiter(), async (req, res) => {
       return res.status(429).json({ error: 'RATE_LIMITED' });
     }
     return res.status(500).json({ error: 'VIDEO_FAILED' });
+  }
+});
+
+app.post('/api/generate-muse-video', museVideoRateLimiter(), async (req, res) => {
+  const metaKey = resolveProviderKey('meta');
+  if (!metaKey) return res.status(401).json({ error: 'AUTH_REQUIRED' });
+
+  const { prompt, referenceImages, duration, ratio, previousVideoId } = req.body ?? {};
+  if (!prompt || typeof prompt !== 'string') {
+    return res.status(400).json({ error: 'INVALID_PROMPT' });
+  }
+  if (prompt.length > maxPromptLength()) {
+    return res.status(400).json({ error: 'PROMPT_TOO_LONG' });
+  }
+
+  const startedAt = Date.now();
+  console.log(`[muse-video] start len=${prompt.length} refs=${Array.isArray(referenceImages) ? referenceImages.length : 0}`);
+
+  try {
+    const museRefs = await refsToDataUrls(Array.isArray(referenceImages) ? referenceImages : []);
+    const result = await pollMuseVideoJob({
+      apiKey: metaKey,
+      prompt,
+      referenceImages: museRefs,
+      duration,
+      ratio: ratio || '9:16',
+      previousVideoId,
+      pollIntervalMs: MUSE_VIDEO_POLL_INTERVAL_MS,
+      timeoutMs: MUSE_VIDEO_TIMEOUT_MS,
+    });
+    console.log(`[muse-video] done in ${Date.now() - startedAt}ms`);
+    return res.json({ url: result.url, prompt: result.prompt, id: result.id });
+  } catch (error) {
+    const code = error?.code || (error instanceof Error ? error.message : 'VIDEO_FAILED');
+    const status = error?.status || (code === 'TIMEOUT' ? 504 : 500);
+    console.error(`[muse-video] failed after ${Date.now() - startedAt}ms: ${code}`);
+    if (code === 'SAFETY_BLOCK') return res.status(400).json({ error: 'SAFETY_BLOCK' });
+    if (code === 'AUTH_REQUIRED') return res.status(401).json({ error: 'AUTH_REQUIRED' });
+    if (code === 'RATE_LIMITED') return res.status(429).json({ error: 'RATE_LIMITED' });
+    if (code === 'TIMEOUT') return res.status(504).json({ error: 'TIMEOUT' });
+    if (code === 'MODEL_UNAVAILABLE') return res.status(503).json({ error: 'MODEL_UNAVAILABLE' });
+    return res.status(status >= 400 && status < 600 ? status : 500).json({ error: code === 'VIDEO_DOWNLOAD_FAILED' ? 'VIDEO_DOWNLOAD_FAILED' : 'VIDEO_FAILED' });
+  }
+});
+
+app.post('/api/canon-pack/export', canonPackRateLimiter(), async (req, res) => {
+  const body = req.body ?? {};
+  const pack = body.pack && Array.isArray(body.pack.stills)
+    ? body.pack
+    : assembleCanonPack(body);
+
+  if (!pack?.stills?.length) {
+    return res.status(400).json({ error: 'EMPTY_CANON_PACK' });
+  }
+
+  try {
+    const zip = await buildCanonPackZip(pack, {
+      resolveImage: async (url) => {
+        if (typeof url !== 'string' || !url) return null;
+        const dataMatch = url.match(/^data:[^;]+;base64,(.+)$/);
+        if (dataMatch) return Buffer.from(dataMatch[1], 'base64');
+        const b64 = await referenceToBase64(url);
+        return b64 ? Buffer.from(b64, 'base64') : null;
+      },
+    });
+    const stamp = String(pack.createdAt || new Date().toISOString()).replace(/[:.]/g, '-');
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="canon-pack-${stamp}.zip"`);
+    return res.send(zip);
+  } catch (error) {
+    console.error('[canon-pack] export failed:', error);
+    return res.status(500).json({ error: 'CANON_PACK_EXPORT_FAILED' });
   }
 });
 

@@ -8,6 +8,7 @@ import {
   shouldUseLockedInitImage,
   xaiReferenceInstruction,
 } from '../utils/identityLock.js';
+import { museReferenceInstruction } from './canonPack.js';
 
 // Exported so SceneForgePanel can call it directly for single-frame regeneration
 export function buildKeyframePrompt(
@@ -50,6 +51,7 @@ export function buildKeyframePrompt(
     Environment: ${set.name}, ${set.locationType}, ${set.style} style, ${set.lighting} lighting. ${set.details}.
     Action: ${temporalStage}
     ${options?.provider === 'xai' ? xaiReferenceInstruction(referenceImages, { hasFace, hasSet }) : ''}
+    ${options?.provider === 'muse' ? museReferenceInstruction(referenceImages) : ''}
     Style: High-fidelity cinematic photography. Keyframe ${frameIndex + 1} of ${frameCount}.`.trim();
 }
 

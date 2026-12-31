@@ -9,6 +9,7 @@ const ENV_KEYS = {
   xai: 'XAI_API_KEY',
   gemini: 'GEMINI_API_KEY',
   venice: 'VENICE_API_KEY',
+  meta: 'META_API_KEY',
 };
 
 function dataDir() {
@@ -93,7 +94,7 @@ function decryptJson(payload, key) {
 }
 
 function emptyStore() {
-  return { xai: '', gemini: '', venice: '', aws: null };
+  return { xai: '', gemini: '', venice: '', meta: '', aws: null };
 }
 
 function normalizeAws(value) {
@@ -121,6 +122,7 @@ function readStore() {
       xai: typeof decoded.xai === 'string' ? decoded.xai : '',
       gemini: typeof decoded.gemini === 'string' ? decoded.gemini : '',
       venice: typeof decoded.venice === 'string' ? decoded.venice : '',
+      meta: typeof decoded.meta === 'string' ? decoded.meta : '',
       aws: normalizeAws(decoded.aws),
     };
   } catch {
@@ -156,7 +158,12 @@ export function resolveProviderKey(provider) {
   const appKey = stored[provider];
   if (typeof appKey === 'string' && appKey.trim()) return appKey.trim();
   const envName = ENV_KEYS[provider];
-  return envName ? envValue(envName) : '';
+  if (envName) {
+    const fromEnv = envValue(envName);
+    if (fromEnv) return fromEnv;
+  }
+  if (provider === 'meta') return envValue('MODEL_API_KEY');
+  return '';
 }
 
 export function resolveAwsCredentials() {
@@ -217,6 +224,10 @@ function providerStatus(provider) {
   const envName = ENV_KEYS[provider];
   const fromEnv = envName ? envValue(envName) : '';
   if (fromEnv) return { status: 'env', last4: last4(fromEnv) };
+  if (provider === 'meta') {
+    const modelKey = envValue('MODEL_API_KEY');
+    if (modelKey) return { status: 'env', last4: last4(modelKey) };
+  }
   return { status: 'unset', last4: null };
 }
 
@@ -225,12 +236,13 @@ export function getKeyStatuses() {
     xai: providerStatus('xai'),
     gemini: providerStatus('gemini'),
     venice: providerStatus('venice'),
+    meta: providerStatus('meta'),
     aws: providerStatus('aws'),
   };
 }
 
 export function setProviderKey(provider, value) {
-  if (!['xai', 'gemini', 'venice'].includes(provider)) {
+  if (!['xai', 'gemini', 'venice', 'meta'].includes(provider)) {
     throw new Error('UNKNOWN_PROVIDER');
   }
   const key = String(value || '').trim();
@@ -251,7 +263,7 @@ export function setAwsCredentials(credentials) {
 }
 
 export function removeProviderKey(provider) {
-  if (!['xai', 'gemini', 'venice', 'aws'].includes(provider)) {
+  if (!['xai', 'gemini', 'venice', 'meta', 'aws'].includes(provider)) {
     throw new Error('UNKNOWN_PROVIDER');
   }
   const store = readStore();

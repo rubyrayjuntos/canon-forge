@@ -25,6 +25,34 @@ async function callVideoGenerate(prompt: string): Promise<VideoResult> {
   return data as VideoResult;
 }
 
+export async function generateMuseCompositeVideo(options: {
+  prompt: string;
+  referenceImages: string[];
+  duration: number;
+  ratio: string;
+}): Promise<VideoResult> {
+  const response = await apiFetch('/api/generate-muse-video', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      prompt: options.prompt,
+      referenceImages: options.referenceImages,
+      duration: options.duration,
+      ratio: options.ratio,
+    }),
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    const err = data?.error || 'VIDEO_FAILED';
+    if (err === 'TIMEOUT') throw new Error('Muse video generation timed out. Please try again.');
+    if (err === 'RATE_LIMITED') throw new Error('Rate limit reached. Please wait and try again.');
+    if (err === 'AUTH_REQUIRED') throw new Error('AUTH_REQUIRED');
+    if (err === 'SAFETY_BLOCK') throw new Error('The selected provider rejected this video request.');
+    throw new Error('Muse video generation failed. Please try again.');
+  }
+  return data as VideoResult;
+}
+
 export async function generateCompositeVideo(
   char: CharacterProfile,
   set: SetProfile,

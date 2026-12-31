@@ -22,9 +22,11 @@ import {
   setProviderConfig,
   ProviderConfig,
 } from './services/geminiService';
-import { generateCompositeVideo } from './services/videoService';
+import { generateCompositeVideo, generateMuseCompositeVideo } from './services/videoService';
+import { assembleCanonPack, formatProviderPrompt } from './services/canonPack.js';
 import CharacterForm from './components/CharacterForm';
 import SceneForgePanel from './components/SceneForgePanel';
+import CanonPackPanel from './components/CanonPackPanel';
 import CanonChecklist from './components/CanonChecklist';
 import {
   CanonNextAction,
@@ -673,7 +675,7 @@ const App: React.FC = () => {
   const [consistencyReport, setConsistencyReport] = useState<ConsistencyReportItem[]>([]);
 
   const [providerConfig, setProviderConfigState] = useState<ProviderConfig>({ provider: 'xai', model: 'grok-imagine-image' });
-  const [availableModels, setAvailableModels] = useState<{ gemini: {id:string;name:string}[]; venice: {id:string;name:string}[]; aws: {id:string;name:string}[]; xai: {id:string;name:string}[] }>({ gemini: [], venice: [], aws: [], xai: [] });
+  const [availableModels, setAvailableModels] = useState<{ gemini: {id:string;name:string}[]; venice: {id:string;name:string}[]; aws: {id:string;name:string}[]; xai: {id:string;name:string}[]; muse: {id:string;name:string}[] }>({ gemini: [], venice: [], aws: [], xai: [], muse: [] });
   const [localSdAvailable, setLocalSdAvailable] = useState(false);
   const [ollamaAvailable, setOllamaAvailable] = useState(false);
   const [providerHealth, setProviderHealth] = useState<Record<string, { configured?: boolean; available?: boolean; note?: string }>>({});
@@ -710,7 +712,14 @@ const App: React.FC = () => {
         setProviderConfigState((prev) => ({ ...prev, model: nextModel }));
       }
     }
-  }, [availableModels.aws, availableModels.xai, providerConfig.model, providerConfig.provider]);
+
+    if (providerConfig.provider === 'muse') {
+      const nextModel = pickFirstModelIfMissing(providerConfig.model, availableModels.muse);
+      if (nextModel) {
+        setProviderConfigState((prev) => ({ ...prev, model: nextModel }));
+      }
+    }
+  }, [availableModels.aws, availableModels.muse, availableModels.xai, providerConfig.model, providerConfig.provider]);
 
   useEffect(() => {
     if (providerConfig.provider === 'aws' && !awsConfigured) {
@@ -748,6 +757,11 @@ const App: React.FC = () => {
   const [activeImageRenders, setActiveImageRenders] = useState(0);
   const activeImageRendersRef = useRef(0);
   const [isVideoGenerating, setIsVideoGenerating] = useState<boolean>(false);
+  const [isMuseVideoGenerating, setIsMuseVideoGenerating] = useState<boolean>(false);
+  const [isCanonPackOpen, setIsCanonPackOpen] = useState(false);
+  const [museVideoDuration, setMuseVideoDuration] = useState(8);
+  const [museVideoRatio, setMuseVideoRatio] = useState('9:16');
+  const [museMotionDirection, setMuseMotionDirection] = useState('');
   const [isCanonDialogOpen, setIsCanonDialogOpen] = useState(false);
   const skipDialogRef = useRef(false);
   const canonFaceUrlRef = useRef<string | undefined>(undefined);
@@ -1011,6 +1025,7 @@ const App: React.FC = () => {
               xai: 'xAI key missing or invalid. Set it in Settings or XAI_API_KEY in .env.',
               venice: 'Venice key invalid. Update it in Settings or VENICE_API_KEY — the API reloads .env automatically.',
               gemini: 'Gemini key missing or invalid. Set it in Settings or GEMINI_API_KEY in .env.',
+              muse: 'Meta/Muse key missing or invalid. Set it in Settings or META_API_KEY in .env.',
               'local-llm': 'Local LLM is offline. Start Ollama / A1111.',
             };
             setToastState({
@@ -1231,6 +1246,46 @@ const App: React.FC = () => {
     setConsistencyReport((prev) =>
       prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
     );
+  };
+
+  const buildCurrentCanonPack = (motionDirection = museMotionDirection) =>
+    assembleCanonPack({
+      character: charProfile,
+      setProfile,
+      charRefs,
+      setRefs,
+      composites: compRefs,
+      composite: { compositorSpec: compConfig, verdict: 'approved' },
+      motionDirection,
+    });
+
+  const handleGenMuseVideo = async () => {
+    setIsMuseVideoGenerating(true);
+    try {
+      const pack = buildCurrentCanonPack();
+      const formatted = formatProviderPrompt(pack, 'muse-video');
+      const result = await generateMuseCompositeVideo({
+        prompt: formatted.prompt,
+        referenceImages: formatted.images.map((still) => still.url),
+        duration: museVideoDuration,
+        ratio: museVideoRatio,
+      });
+      const clip: VideoClip = {
+        id: generateId(),
+        url: result.url,
+        promptUsed: result.prompt,
+        characterName: charProfile.name,
+        setName: setProfile.name,
+        timestamp: Date.now(),
+      };
+      setVideoClips((prev) => [clip, ...prev]);
+    } catch (e: unknown) {
+      const message = caughtMessage(e, 'Muse video generation failed.');
+      setGenState((prev) => ({ ...prev, error: message }));
+      setLastFailure(message);
+    } finally {
+      setIsMuseVideoGenerating(false);
+    }
   };
 
   const handleGenVideo = async () => {
@@ -1627,7 +1682,7 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
                 <select
                   value={providerConfig.provider}
                   onChange={e => {
-                    const p = e.target.value as 'gemini' | 'venice' | 'aws' | 'xai' | 'local-llm';
+                    const p = e.target.value as 'gemini' | 'venice' | 'aws' | 'xai' | 'muse' | 'local-llm';
                     const defaultModel = p === 'gemini'
                       ? (availableModels.gemini[0]?.id || 'gemini-3-pro-image-preview')
                       : p === 'venice'
@@ -1636,6 +1691,8 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
                       ? (availableModels.aws[0]?.id || 'amazon.titan-image-generator-v2:0')
                       : p === 'xai'
                       ? (availableModels.xai[0]?.id || 'grok-imagine-image')
+                      : p === 'muse'
+                      ? (availableModels.muse[0]?.id || 'muse-image-2.0')
                       : 'local-llm';
                     setProviderConfigState({ provider: p, model: defaultModel });
                   }}
@@ -1645,6 +1702,7 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
                   <option value="venice" disabled={providerHealth.venice?.configured === false}>Venice</option>
                   <option value="aws">AWS</option>
                   <option value="xai" disabled={providerHealth.xai?.configured === false}>xAI</option>
+                  <option value="muse" disabled={providerHealth.muse?.configured === false}>Muse</option>
                   <option value="local-llm" disabled={Boolean(providerHealth['local-llm']) && !localSdAvailable && !ollamaAvailable}>Local LLM</option>
                 </select>
                 {providerConfig.provider !== 'local-llm' && (
@@ -1661,6 +1719,8 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
                         ? availableModels.venice
                         : providerConfig.provider === 'aws'
                         ? availableModels.aws
+                        : providerConfig.provider === 'muse'
+                        ? availableModels.muse
                         : availableModels.xai).map(m => (
                         <option key={m.id} value={m.id}>{m.name}</option>
                       ))}
@@ -2223,6 +2283,12 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
                         ? 'Forge canon composite'
                         : 'Lock face and coverage first'}
                   </button>
+                  <button
+                    onClick={() => setIsCanonPackOpen(true)}
+                    className="w-full text-xs text-indigo-300 hover:text-indigo-200 py-2 border border-slate-800 rounded-xl"
+                  >
+                    Canon Pack
+                  </button>
                   {canonProgress.hasComposite && (
                     <button
                       onClick={handleGenVideo}
@@ -2231,6 +2297,52 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
                     >
                       {isVideoGenerating ? 'Forging video...' : 'Later: video clip'}
                     </button>
+                  )}
+                  {canonProgress.hasComposite && (
+                    <div className="space-y-2 border border-slate-800 rounded-xl p-3">
+                      <p className="text-[10px] uppercase tracking-widest text-slate-500">Muse Video 2</p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="text-[10px] text-slate-500">
+                          Duration (s)
+                          <input
+                            type="number"
+                            min={4}
+                            max={30}
+                            value={museVideoDuration}
+                            onChange={(e) => setMuseVideoDuration(Math.max(4, Math.min(30, Number(e.target.value) || 8)))}
+                            className="mt-1 w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs text-white"
+                          />
+                        </label>
+                        <label className="text-[10px] text-slate-500">
+                          Aspect
+                          <select
+                            value={museVideoRatio}
+                            onChange={(e) => setMuseVideoRatio(e.target.value)}
+                            className="mt-1 w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs text-white"
+                          >
+                            <option value="9:16">9:16</option>
+                            <option value="16:9">16:9</option>
+                            <option value="1:1">1:1</option>
+                            <option value="4:3">4:3</option>
+                            <option value="3:4">3:4</option>
+                            <option value="21:9">21:9</option>
+                          </select>
+                        </label>
+                      </div>
+                      <textarea
+                        value={museMotionDirection}
+                        onChange={(e) => setMuseMotionDirection(e.target.value)}
+                        placeholder="Optional motion / scene direction"
+                        className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs text-white h-14"
+                      />
+                      <button
+                        onClick={() => void handleGenMuseVideo()}
+                        disabled={isMuseVideoGenerating}
+                        className="w-full text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 py-2 rounded-lg disabled:opacity-50"
+                      >
+                        {isMuseVideoGenerating ? 'Forging Muse video...' : 'Muse Video 2 clip'}
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -2309,9 +2421,45 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
               seedStills={sceneSeedStills}
               onConsumeSeedStills={clearSceneSeedStills}
               canonReady={canonProgress.hasComposite}
+              charRefs={charRefs}
+              setRefs={setRefs}
+              composites={compRefs}
+              onOpenCanonPack={() => setIsCanonPackOpen(true)}
+              museVideoDuration={museVideoDuration}
+              museVideoRatio={museVideoRatio}
+              museMotionDirection={museMotionDirection}
+              onMuseVideoDuration={setMuseVideoDuration}
+              onMuseVideoRatio={setMuseVideoRatio}
+              onMuseMotionDirection={setMuseMotionDirection}
+              onGenerateMuseVideo={() => void handleGenMuseVideo()}
+              isMuseVideoGenerating={isMuseVideoGenerating}
+              onMuseClip={(clip) => {
+                setVideoClips((prev) => [
+                  {
+                    id: generateId(),
+                    url: clip.url,
+                    promptUsed: clip.prompt,
+                    characterName: clip.characterName,
+                    setName: clip.setName,
+                    timestamp: Date.now(),
+                  },
+                  ...prev,
+                ]);
+                setActiveTab('CompositorForge');
+              }}
             />
           </div>
         )}
+        <CanonPackPanel
+          isOpen={isCanonPackOpen}
+          onClose={() => setIsCanonPackOpen(false)}
+          character={charProfile}
+          setProfile={setProfile}
+          charRefs={charRefs}
+          setRefs={setRefs}
+          composites={compRefs}
+          compositeConfig={compConfig}
+        />
         <SettingsPanel
           isOpen={isSettingsOpen}
           onClose={() => setIsSettingsOpen(false)}
@@ -2347,7 +2495,7 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
 
       <footer className="bg-slate-950 border-t border-slate-900 px-4 py-3 text-[10px] text-slate-500 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div className="flex flex-wrap items-center gap-3">
-          {(['xai', 'venice', 'gemini', 'aws', 'local-llm'] as const).map((id) => (
+          {(['xai', 'venice', 'gemini', 'muse', 'aws', 'local-llm'] as const).map((id) => (
             <span key={id} className="flex items-center gap-1.5 uppercase tracking-widest">
               <span className={`w-1.5 h-1.5 rounded-full ${providerOnline(id) ? 'bg-emerald-500' : 'bg-slate-700'}`}></span>
               {id === 'local-llm' ? 'local' : id}
