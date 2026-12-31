@@ -270,7 +270,7 @@ describe('identity lock', () => {
     assert.doesNotMatch(block, /training kit/);
     assert.doesNotMatch(block, /compression shirt/);
     assert.doesNotMatch(block, /FACE REFERENCE IMAGE IS ATTACHED/);
-    assert.match(block, /Styling DNA:/);
+    assert.doesNotMatch(block, /Styling DNA:/);
   });
 
   it('omits signature wardrobe from figure-study identity blocks, including the default fallback', () => {
@@ -283,7 +283,7 @@ describe('identity lock', () => {
     );
     assert.doesNotMatch(withWardrobe, /Signature wardrobe/);
     assert.doesNotMatch(withWardrobe, /boxer-briefs/);
-    assert.match(withWardrobe, /Styling DNA:/);
+    assert.doesNotMatch(withWardrobe, /Styling DNA:/);
 
     const withDefaultWardrobe = buildCharacterIdentityBlock(
       { name: 'Rook Vale' },
@@ -313,7 +313,7 @@ describe('identity lock', () => {
     );
     assert.doesNotMatch(withWardrobe, /Signature wardrobe/);
     assert.doesNotMatch(withWardrobe, /boxer-briefs/);
-    assert.match(withWardrobe, /Styling DNA:/);
+    assert.doesNotMatch(withWardrobe, /Styling DNA:/);
 
     const withDefaultWardrobe = buildCharacterIdentityBlock(
       { name: 'Rook Vale' },
@@ -331,6 +331,33 @@ describe('identity lock', () => {
     );
     assert.match(wardrobeShot, /Signature wardrobe/);
     assert.match(wardrobeShot, /weathered dark jacket/);
+    assert.match(wardrobeShot, /Styling DNA:/);
+  });
+
+  it('omits Styling DNA from body-study identity blocks and keeps it on wardrobe shots', () => {
+    for (const shotType of ['BODY_REVERSE', 'BODY_NUDE_FRONT', 'BODY_NUDE_THREE_QUARTER', 'BODY_NUDE_PROFILE', 'BODY_NUDE_BACK']) {
+      const block = buildCharacterIdentityBlock(
+        {
+          name: 'Khalil Morrow',
+          aesthetic: 'neo-noir urban mystic clad in weathered leather and ritual tattoos beneath street grit.',
+        },
+        { shotType, hasFaceReference: false }
+      );
+      assert.doesNotMatch(block, /Styling DNA:/);
+      assert.doesNotMatch(block, /weathered leather/);
+    }
+
+    const wardrobeShot = buildCharacterIdentityBlock(
+      {
+        name: 'Khalil Morrow',
+        aesthetic: 'neo-noir urban mystic clad in weathered leather and ritual tattoos beneath street grit.',
+        wardrobe: 'leather jacket, tank top, jeans and boots',
+      },
+      { shotType: 'WARDROBE', hasFaceReference: false }
+    );
+    assert.match(wardrobeShot, /Styling DNA:/);
+    assert.match(wardrobeShot, /weathered leather/);
+    assert.match(wardrobeShot, /Signature wardrobe/);
   });
 
   it('recognizes figure-study shot types without adding provider policy', () => {

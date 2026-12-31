@@ -1,4 +1,5 @@
 import { CharacterProfile, SetProfile } from '../types';
+import { normalizeCharacterUndergarments } from './undergarments.js';
 
 const PERSONAL_STARTER_KEY = 'personal_starter_char';
 
@@ -40,7 +41,9 @@ export function saveToStorage<T>(key: string, value: T): boolean {
  * @returns Array of saved character profiles
  */
 export function loadSavedCharacters(): CharacterProfile[] {
-  return loadFromStorage<CharacterProfile[]>('saved_chars', []);
+  return loadFromStorage<CharacterProfile[]>('saved_chars', []).map((profile) =>
+    normalizeCharacterUndergarments(profile)
+  );
 }
 
 /**
@@ -74,7 +77,8 @@ export function saveSets(sets: SetProfile[]): boolean {
  * @returns The personal starter profile or null when not configured
  */
 export function loadPersonalStarter(): CharacterProfile | null {
-  return loadFromStorage<CharacterProfile | null>(PERSONAL_STARTER_KEY, null);
+  const profile = loadFromStorage<CharacterProfile | null>(PERSONAL_STARTER_KEY, null);
+  return profile ? normalizeCharacterUndergarments(profile) : null;
 }
 
 /**

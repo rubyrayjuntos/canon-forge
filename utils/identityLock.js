@@ -57,7 +57,7 @@ export function buildCharacterIdentityBlock(profile, options = {}) {
     `Identity Lock (MANDATORY): ${name}, ${age}y/o ${gender}, ${build}, ${skinTone}, ${eyes} eyes, ${hair}. Distinctive markers: ${distinct}.`,
     `Narrative Cues: ${personality} Backstory signal: ${backstory}.`,
     isBodyStudy
-      ? `Styling DNA: ${aesthetic}.`
+      ? ''
       : `Styling DNA: ${aesthetic}. Signature wardrobe: ${wardrobe}.`,
     'Consistency priorities (do not drift): preserve facial-hair geometry, eyewear shape if present, hairline and temple shape, shoulder-to-waist ratio, chest/body hair pattern, and bone landmarks (clavicle/jawline).',
     faceLine,
