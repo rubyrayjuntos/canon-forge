@@ -40,7 +40,7 @@ export function buildCharacterIdentityBlock(profile, options = {}) {
   const aesthetic = filled(profile?.aesthetic, 'Urban spiritual realism');
   const faceLine = faceReferenceInstruction(Boolean(options.hasFaceReference));
   const isHeadshot = options.shotType === 'HEADSHOT';
-  const isFigureStudy = isFigureStudyShot(options.shotType);
+  const isBodyStudy = isBodyStudyShot(options.shotType);
 
   if (isHeadshot) {
     return [
@@ -56,7 +56,7 @@ export function buildCharacterIdentityBlock(profile, options = {}) {
   return [
     `Identity Lock (MANDATORY): ${name}, ${age}y/o ${gender}, ${build}, ${skinTone}, ${eyes} eyes, ${hair}. Distinctive markers: ${distinct}.`,
     `Narrative Cues: ${personality} Backstory signal: ${backstory}.`,
-    isFigureStudy
+    isBodyStudy
       ? `Styling DNA: ${aesthetic}.`
       : `Styling DNA: ${aesthetic}. Signature wardrobe: ${wardrobe}.`,
     'Consistency priorities (do not drift): preserve facial-hair geometry, eyewear shape if present, hairline and temple shape, shoulder-to-waist ratio, chest/body hair pattern, and bone landmarks (clavicle/jawline).',
@@ -101,6 +101,10 @@ export function isFaceEstablishingShot(type) {
 
 export function isFigureStudyShot(type) {
   return String(type).startsWith('BODY_NUDE');
+}
+
+export function isBodyStudyShot(type) {
+  return type === 'BODY_REVERSE' || isFigureStudyShot(type);
 }
 
 export function requiresCanonFace(type) {
@@ -170,7 +174,7 @@ export function pickLockedShotReferences({
   if (forgeType === 'CharacterForge') {
     const establishingHeadshot = type === 'HEADSHOT' && !canonHeadshotUrl;
     if (establishingHeadshot || !canonHeadshotUrl) return [];
-    if (isFigureStudyShot(type)) return [];
+    if (isBodyStudyShot(type)) return [];
     const useInit = shouldUseInitImage({ provider, forgeType, type });
     if (provider === 'gemini' || provider === 'xai' || useInit) {
       return [canonHeadshotUrl];
