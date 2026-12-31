@@ -41,6 +41,11 @@ import {
   vaultAspectClass,
 } from './utils/identityLock.js';
 import {
+  MALE_UNDERGARMENT_TYPES,
+  normalizeCharacterUndergarments,
+  readUndergarmentSelection,
+} from './utils/undergarments.js';
+import {
   loadSavedCharacters,
   loadSavedSets,
   saveCharacters,
@@ -68,52 +73,19 @@ function caughtMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-const MALE_UNDERGARMENT_TYPES = [
-  'None',
-  'Minimal briefs',
-  'Boxer briefs',
-  'Boxers',
-  'Compression shorts',
-  'Dance belt',
-  'Bodysuit',
-];
-const UNDERGARMENT_FITS = ['Standard', 'Tight', 'Loose', 'High-cut', 'Low-rise', 'High-waist'];
-const UNDERGARMENT_STYLES = [
-  'Neutral',
-  'Matte black',
-  'Charcoal grey',
-  'Skin-tone',
-  'White cotton',
-  'Muted earth tones',
-  'Minimal seams',
-];
-
 function filledStr(value: unknown, fallback: string): string {
   const s = String(value ?? '').trim();
   return s || fallback;
 }
 
-function pickAllowed(value: unknown, allowed: string[], fallback: string): string {
-  const raw = String(value ?? '').trim();
-  if (!raw) return fallback;
-  const match = allowed.find((item) => item.toLowerCase() === raw.toLowerCase());
-  return match || fallback;
-}
-
 function characterFromLlmJson(generated: Record<string, unknown>): CharacterProfile {
-  const undergarmentType = pickAllowed(
-    generated.undergarmentType,
-    MALE_UNDERGARMENT_TYPES,
-    'Boxer briefs'
-  );
-  const undergarmentFit =
-    undergarmentType === 'None'
-      ? ''
-      : pickAllowed(generated.undergarmentFit, UNDERGARMENT_FITS, 'Tight');
-  const undergarmentStyle =
-    undergarmentType === 'None'
-      ? ''
-      : pickAllowed(generated.undergarmentStyle, UNDERGARMENT_STYLES, 'Matte black');
+  const undergarments = readUndergarmentSelection(generated, {
+    allowedTypes: MALE_UNDERGARMENT_TYPES,
+    coerceUnknown: true,
+    typeFallback: 'Boxer briefs',
+    fitFallback: 'Tight',
+    styleFallback: 'Matte black',
+  });
 
   return {
     id: generateId(),
@@ -139,9 +111,9 @@ function characterFromLlmJson(generated: Record<string, unknown>): CharacterProf
       'Carries lived urban history; disciplined and self-possessed.'
     ),
     aesthetic: filledStr(generated.aesthetic, 'Urban Spiritual Realism'),
-    undergarmentType,
-    undergarmentFit,
-    undergarmentStyle,
+    undergarmentType: undergarments.undergarmentType,
+    undergarmentFit: undergarments.undergarmentFit,
+    undergarmentStyle: undergarments.undergarmentStyle,
     canonHeadshotUrl: undefined,
   };
 }
@@ -765,6 +737,8 @@ const App: React.FC = () => {
   const [isCanonDialogOpen, setIsCanonDialogOpen] = useState(false);
   const skipDialogRef = useRef(false);
   const canonFaceUrlRef = useRef<string | undefined>(undefined);
+  const charProfileRef = useRef(charProfile);
+  charProfileRef.current = charProfile;
   const canonWideUrlRef = useRef<string | undefined>(undefined);
   const canonMediumUrlRef = useRef<string | undefined>(undefined);
   const [toastState, setToastState] = useState<ToastState>({
@@ -972,7 +946,10 @@ const App: React.FC = () => {
       void (async () => {
         let success = false;
       try {
-        const liveChar = { ...charProfile, canonHeadshotUrl: canonFaceUrlRef.current };
+        const liveChar = {
+          ...normalizeCharacterUndergarments(charProfileRef.current),
+          canonHeadshotUrl: canonFaceUrlRef.current,
+        };
         const liveSet = {
           ...setProfile,
           canonWideUrl: canonWideUrlRef.current,
@@ -1446,10 +1423,10 @@ Make it gritty, cinematic, and specific. distinctiveFeatures should be visual id
 
   const handleCopyPrompt = useCallback((type: string, context: 'CharacterForge' | 'SetForge') => {
     const prompt = context === 'CharacterForge' 
-      ? buildCharacterPrompt(charProfile, type as ReferenceType)
+      ? buildCharacterPrompt(normalizeCharacterUndergarments(charProfileRef.current), type as ReferenceType)
       : buildSetPrompt(setProfile, type as SetReferenceType);
     handleCopyToClipboard(prompt);
-  }, [charProfile, setProfile, handleCopyToClipboard]);
+  }, [setProfile, handleCopyToClipboard]);
 
   const applyRandomSetPresets = () => {
     const pick = <T,>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
@@ -1894,7 +1871,7 @@ Current locationType preference: ${setProfile.locationType}. You may keep or cha
             providerConfig={providerConfig}
             onApprove={(url) => {
               canonFaceUrlRef.current = url;
-              setCharProfile({ ...charProfile, canonHeadshotUrl: url });
+              setCharProfile((prev) => ({ ...prev, canonHeadshotUrl: url }));
               setCharRefs((prev) => [
                 {
                   id: generateId(),

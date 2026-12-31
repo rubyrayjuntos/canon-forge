@@ -1,4 +1,5 @@
 import { ReferenceType, SetReferenceType } from './types';
+import { BODY_REVERSE_SCENE_CORE } from './utils/bodyStudyPrompt.js';
 import { HEADSHOT_SCENE } from './utils/identityLock.js';
 
 // Set to true for faster testing with simpler prompts
@@ -47,8 +48,7 @@ export const CHARACTER_TEMPLATES: Record<ReferenceType, string> = TEST_MODE
         'Character figure reference sheet. Full body strict side profile only, standing naturally, unclothed. Emphasize side silhouette accuracy: cranial angle, neck line, chest depth, abdominal contour, glute projection, knee alignment, and ankle/foot profile. Single subject, single camera view.',
       BODY_NUDE_BACK:
         'Character figure reference sheet. Full body back view only, standing naturally, unclothed. Emphasize posterior anatomy: trapezius, lat spread, spinal line, glute contour, hamstrings, calf structure, and heel/foot alignment. Single subject, single camera view.',
-      BODY_REVERSE:
-        'Full body character anatomy reference sheet. Front, three-quarter, profile, and back views as a clean turnaround. Character stands naturally in selected body-study wardrobe. Neutral studio background, even lighting, accurate proportions, head-to-toe framing, arms relaxed.',
+      BODY_REVERSE: BODY_REVERSE_SCENE_CORE,
       WARDROBE:
         'Full body reference in iconic character wardrobe, urban spiritual style clothing, visible fabric textures (cotton, canvas), standing in a softly lit nocturnal street under overpass. Natural human proportions: do not compress, squash, or stretch the figure. Head-to-toe in a 3:4 frame.',
       ACTION:

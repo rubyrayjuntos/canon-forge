@@ -2,6 +2,10 @@
 import { CharacterProfile, SetProfile, ReferenceType, SetReferenceType, CompositeConfig } from "../types";
 import { AESTHETIC_PROMPT_CORE, CHARACTER_TEMPLATES, SET_TEMPLATES } from "../constants";
 import {
+  buildBodyReverseConstraints,
+  buildBodyReverseScene,
+} from "../utils/bodyStudyPrompt.js";
+import {
   buildCharacterIdentityBlock,
   HEADSHOT_NEGATIVE_CONSTRAINTS,
   pickLockedShotReferences,
@@ -40,16 +44,6 @@ function filled(value: unknown, fallback: string): string {
   if (value === null || value === undefined) return fallback;
   const s = String(value).trim();
   return s ? s : fallback;
-}
-
-function buildUndergarmentLine(profile: CharacterProfile): string {
-  if (profile.undergarmentType === 'None') {
-    return 'Undergarments: None (non-sexual, clinical life drawing reference).';
-  }
-  const parts = [profile.undergarmentType];
-  if (profile.undergarmentFit) parts.push(`${profile.undergarmentFit} fit`);
-  if (profile.undergarmentStyle) parts.push(profile.undergarmentStyle);
-  return `Undergarments: ${parts.join(', ')}.`;
 }
 
 export interface ProviderConfig {
@@ -131,18 +125,20 @@ export function buildCharacterPrompt(
     'BODY_NUDE_BACK',
   ];
   const isNudeReference = nudeReferenceTypes.includes(type);
-  const undergarmentLine = (type === 'BODY_REVERSE' || isNudeReference)
-    ? (isNudeReference ? 'Undergarments: None.' : buildUndergarmentLine(profile))
-    : '';
+  const isBodyReverse = type === 'BODY_REVERSE';
+  const undergarmentLine = isNudeReference ? 'Undergarments: None.' : '';
   const isHeadshot = type === 'HEADSHOT';
   const identityBlock = buildCharacterIdentityBlock(profile, {
     hasFaceReference: Boolean(options?.attachFace),
     shotType: type,
   });
+  const scene = isBodyReverse
+    ? buildBodyReverseScene(profile, CHARACTER_TEMPLATES[type])
+    : CHARACTER_TEMPLATES[type];
   const anatomyConstraints = isNudeReference
     ? 'Composition constraints: character reference plate, full body visible head-to-toe, no crop on head/hands/feet, subject occupies ~85% of frame, camera height around sternum. Preserve realistic clavicles, hands, feet, musculature, and skin texture.'
-    : type === 'BODY_REVERSE'
-      ? 'Composition constraints: natural proportions, no vertical compression or stretched limbs, full body head-to-toe, standing, camera at mid-torso. Use the selected body-study wardrobe exactly.'
+    : isBodyReverse
+      ? buildBodyReverseConstraints(profile)
       : type === 'WARDROBE' || type === 'ACTION' || type === 'NEUTRAL_SHEET'
         ? 'Composition constraints: natural adult proportions, no vertical compression or stretched limbs, full body head-to-toe in a 3:4 frame.'
         : '';
@@ -154,11 +150,10 @@ export function buildCharacterPrompt(
     : DEFAULT_CHARACTER_NEGATIVE_CONSTRAINTS;
   return `${AESTHETIC_PROMPT_CORE}
     ${identityBlock}
-    Scene: ${CHARACTER_TEMPLATES[type]}
+    Scene: ${scene}
     ${anatomyConstraints}
     ${detailPriority}
-    ${undergarmentLine}
-    Negative constraints: ${negatives}.
+    ${undergarmentLine ? `${undergarmentLine}\n    ` : ''}Negative constraints: ${negatives}.
     Style: High-fidelity cinematic photography. Strict facial and anatomical consistency.`.trim();
 }
 
